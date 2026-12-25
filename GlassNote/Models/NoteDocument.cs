@@ -50,8 +50,9 @@ public sealed class NoteDocument
 
     public int X { get; set; } = int.MinValue;
     public int Y { get; set; } = int.MinValue;
-    public double Width { get; set; } = 390;
-    public double Height { get; set; } = 460;
+    // Golden-ratio portrait default (550 / 340 = 1.6176 ≈ φ)
+    public double Width { get; set; } = 340;
+    public double Height { get; set; } = 550;
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public DateTime UpdatedAt { get; set; } = DateTime.Now;

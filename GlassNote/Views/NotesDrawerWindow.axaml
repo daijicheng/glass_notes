@@ -45,13 +45,17 @@
                                        FontSize="16"
                                        FontWeight="Bold"
                                        Foreground="#F8FAFC"/>
-                            <TextBlock x:Name="BackendBadgeText"
-                                       Text="· 实时折射"
-                                       FontFamily="Microsoft YaHei UI, Segoe UI"
-                                       FontSize="11.5"
-                                       Foreground="#94A3B8"
-                                       VerticalAlignment="Center"/>
                         </StackPanel>
+
+                        <TextBlock x:Name="BackendBadgeText"
+                                   Grid.Column="1"
+                                   Text="· 实时折射"
+                                   FontFamily="Microsoft YaHei UI, Segoe UI"
+                                   FontSize="11.5"
+                                   Foreground="#94A3B8"
+                                   VerticalAlignment="Center"
+                                   Margin="8,1,8,0"
+                                   TextTrimming="CharacterEllipsis"/>
 
                         <Button Grid.Column="2"
                                 Width="30" Height="30"

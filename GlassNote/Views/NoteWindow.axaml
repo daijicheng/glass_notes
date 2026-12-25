@@ -4,10 +4,10 @@
         xmlns:controls="clr-namespace:GlassNote.Controls"
         x:Class="GlassNote.Views.NoteWindow"
         Title="GlassNote"
-        Width="428"
-        Height="498"
-        MinWidth="296"
-        MinHeight="76"
+        Width="356"
+        Height="566"
+        MinWidth="332"
+        MinHeight="62"
         WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
@@ -35,27 +35,28 @@
                                       Background="Transparent">
                 <Grid x:Name="NoteInnerGrid" Background="Transparent">
 
-                    <!-- Scrollable Smart Block Editor -->
+                    <!-- Scrollable Smart Block Editor (strictly symmetric 20px left/right text margin) -->
                     <ScrollViewer x:Name="ContentScroll"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
-                                  Margin="0,36,2,58">
+                                  Margin="0,42,3,58">
                         <StackPanel x:Name="BlocksHost"
-                                    Margin="22,6,20,24"
+                                    Margin="20,6,17,12"
                                     Spacing="7"/>
                     </ScrollViewer>
 
                     <!-- Invisible drag & double-click collapse header strip (always active even in silent mode) -->
                     <Border x:Name="DragHeaderArea"
-                            Height="40"
+                            Height="44"
                             VerticalAlignment="Top"
                             Background="Transparent"
                             Cursor="SizeAll"
                             PointerPressed="OnDragHeaderPointerPressed">
-                        <!-- Hover Chrome: fades smoothly to 0 in silent idle mode -->
+                        <!-- Hover Chrome: single-cell overlay guarantees DragHandlePill is strictly centered to the entire card (0.0px error!) -->
                         <Grid x:Name="TopChromeBar"
-                              Margin="14,8,12,0"
-                              ColumnDefinitions="Auto,*,Auto"
+                              Margin="14,10,14,0"
+                              Height="26"
+                              VerticalAlignment="Top"
                               Opacity="0">
                             <Grid.Transitions>
                                 <Transitions>
@@ -64,7 +65,11 @@
                             </Grid.Transitions>
 
                             <!-- Left: New Note (+) & All Notes Drawer -->
-                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <StackPanel x:Name="TopLeftButtons"
+                                        HorizontalAlignment="Left"
+                                        Orientation="Horizontal"
+                                        Spacing="6"
+                                        VerticalAlignment="Center">
                                 <Button x:Name="BtnNewNote"
                                         Width="26" Height="26"
                                         Padding="0"
@@ -96,10 +101,9 @@
                                 </Button>
                             </StackPanel>
 
-                            <!-- Center subtle drag handle pill (double-click to collapse) -->
+                            <!-- Strictly card-centered subtle drag handle pill (double-click to collapse) -->
                             <Border x:Name="DragHandlePill"
-                                    Grid.Column="1"
-                                    Width="34" Height="4"
+                                    Width="32" Height="4"
                                     CornerRadius="2"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
@@ -107,7 +111,11 @@
                                     IsHitTestVisible="False"/>
 
                             <!-- Right: Pin, Palette, Collapse, Close -->
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <StackPanel x:Name="TopRightButtons"
+                                        HorizontalAlignment="Right"
+                                        Orientation="Horizontal"
+                                        Spacing="6"
+                                        VerticalAlignment="Center">
                                 <Button x:Name="BtnPin"
                                         Width="26" Height="26"
                                         Padding="0"
@@ -173,15 +181,15 @@
                         </Grid>
                     </Border>
 
-                    <!-- Floating 5-Preset Liquid Glass Palette Popover (positioned above bottom toolbar, zero title overlap) -->
+                    <!-- Floating 5-Preset Liquid Glass Palette Popover (strictly centered above bottom pill) -->
                     <glass:LiquidGlassSurface x:Name="PalettePopover"
                                               Preset="Dark"
-                                              Width="226"
-                                              Height="44"
-                                              CornerRadius="22"
+                                              Width="220"
+                                              Height="42"
+                                              CornerRadius="21"
                                               HorizontalAlignment="Center"
                                               VerticalAlignment="Bottom"
-                                              Margin="0,0,0,68"
+                                              Margin="0,0,0,62"
                                               IsVisible="False">
                         <StackPanel x:Name="PaletteSwatchesHost"
                                     Orientation="Horizontal"
@@ -190,14 +198,14 @@
                                     Spacing="13"/>
                     </glass:LiquidGlassSurface>
 
-                    <!-- Bottom Detached Floating Liquid Glass Formatting Pill (refracts note text underneath!) -->
+                    <!-- Bottom Detached Floating Liquid Glass Formatting Pill (compact 266px width -> >= 25px side margin even at min width!) -->
                     <glass:LiquidGlassSurface x:Name="BottomToolbarPill"
-                                              Preset="Frosted"
-                                              Height="40"
+                                              Preset="Dark"
+                                              Height="38"
                                               HorizontalAlignment="Center"
                                               VerticalAlignment="Bottom"
-                                              Margin="0,0,0,13"
-                                              CornerRadius="20"
+                                              Margin="0,0,0,14"
+                                              CornerRadius="19"
                                               Opacity="0">
                         <glass:LiquidGlassSurface.Transitions>
                             <Transitions>
@@ -206,49 +214,49 @@
                         </glass:LiquidGlassSurface.Transitions>
                         <StackPanel Orientation="Horizontal"
                                     Spacing="2"
-                                    Margin="9,0"
+                                    Margin="8,0"
                                     VerticalAlignment="Center">
-                            <Button x:Name="FmtBold" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="加粗 (Ctrl+B)" Click="OnFmtBoldClick">
-                                <TextBlock x:Name="LblBold" Text="B" FontFamily="Georgia, Segoe UI" FontSize="13" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Button x:Name="FmtBold" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="加粗 (Ctrl+B)" Click="OnFmtBoldClick">
+                                <TextBlock x:Name="LblBold" Text="B" FontFamily="Georgia, Segoe UI" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Button>
-                            <Button x:Name="FmtItalic" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="斜体 (Ctrl+I)" Click="OnFmtItalicClick">
-                                <TextBlock x:Name="LblItalic" Text="I" FontFamily="Georgia, Segoe UI" FontSize="13" FontStyle="Italic" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Button x:Name="FmtItalic" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="斜体 (Ctrl+I)" Click="OnFmtItalicClick">
+                                <TextBlock x:Name="LblItalic" Text="I" FontFamily="Georgia, Segoe UI" FontSize="12.5" FontStyle="Italic" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Button>
-                            <Button x:Name="FmtUnderline" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="下划线 (Ctrl+U)" Click="OnFmtUnderlineClick">
-                                <TextBlock x:Name="LblUnderline" Text="U" FontFamily="Georgia, Segoe UI" FontSize="13" TextDecorations="Underline" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Button x:Name="FmtUnderline" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="下划线 (Ctrl+U)" Click="OnFmtUnderlineClick">
+                                <TextBlock x:Name="LblUnderline" Text="U" FontFamily="Georgia, Segoe UI" FontSize="12.5" TextDecorations="Underline" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Button>
-                            <Button x:Name="FmtStrike" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="删除线 (Ctrl+Shift+X)" Click="OnFmtStrikeClick">
-                                <TextBlock x:Name="LblStrike" Text="S" FontFamily="Georgia, Segoe UI" FontSize="13" TextDecorations="Strikethrough" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Button x:Name="FmtStrike" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="删除线 (Ctrl+Shift+X)" Click="OnFmtStrikeClick">
+                                <TextBlock x:Name="LblStrike" Text="S" FontFamily="Georgia, Segoe UI" FontSize="12.5" TextDecorations="Strikethrough" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Button>
 
-                            <Border x:Name="ToolbarDivider" Width="1" Height="15" Margin="4,0" Background="#280F172A"/>
+                            <Border x:Name="ToolbarDivider" Width="1" Height="14" Margin="3,0" Background="#280F172A"/>
 
-                            <Button x:Name="FmtTodo" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="待办复选框 (Ctrl+Shift+T)" Click="OnFmtTodoClick">
-                                <Viewbox Width="13" Height="13">
+                            <Button x:Name="FmtTodo" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="待办复选框 (Ctrl+Shift+T)" Click="OnFmtTodoClick">
+                                <Viewbox Width="12" Height="12">
                                     <Path x:Name="IconFmtTodo" Width="24" Height="24"
                                           Data="M4 7l2 2 4-4M13 6h7M4 17l2 2 4-4M13 16h7"
                                           Stroke="#1E293B" StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"/>
                                 </Viewbox>
                             </Button>
-                            <Button x:Name="FmtBullet" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="项目列表" Click="OnFmtBulletClick">
-                                <Viewbox Width="13" Height="13">
+                            <Button x:Name="FmtBullet" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="项目列表" Click="OnFmtBulletClick">
+                                <Viewbox Width="12" Height="12">
                                     <Path x:Name="IconFmtBullet" Width="24" Height="24"
                                           Data="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"
                                           Stroke="#1E293B" StrokeThickness="2" StrokeLineCap="Round"/>
                                 </Viewbox>
                             </Button>
-                            <Button x:Name="FmtHeading" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="标题样式" Click="OnFmtHeadingClick">
-                                <TextBlock x:Name="LblHeading" Text="H" FontFamily="Segoe UI" FontSize="12.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Button x:Name="FmtHeading" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="标题样式" Click="OnFmtHeadingClick">
+                                <TextBlock x:Name="LblHeading" Text="H" FontFamily="Segoe UI" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Button>
-                            <Button x:Name="FmtCode" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="等宽代码/标签" Click="OnFmtCodeClick">
-                                <Viewbox Width="13" Height="13">
+                            <Button x:Name="FmtCode" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="等宽代码/标签" Click="OnFmtCodeClick">
+                                <Viewbox Width="12" Height="12">
                                     <Path x:Name="IconFmtCode" Width="24" Height="24"
                                           Data="M8 7l-5 5 5 5M16 7l5 5-5 5"
                                           Stroke="#1E293B" StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"/>
                                 </Viewbox>
                             </Button>
-                            <Button x:Name="FmtImage" Width="28" Height="28" Padding="0" CornerRadius="14" Cursor="Hand" ToolTip.Tip="插入图片（也可直接 Ctrl+V 粘贴截图）" Click="OnInsertImageClick">
-                                <Viewbox Width="13" Height="13">
+                            <Button x:Name="FmtImage" Width="25" Height="25" Padding="0" CornerRadius="12.5" Cursor="Hand" ToolTip.Tip="插入图片（也可直接 Ctrl+V 粘贴截图）" Click="OnInsertImageClick">
+                                <Viewbox Width="12" Height="12">
                                     <Path x:Name="IconFmtImage" Width="24" Height="24"
                                           Data="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6zm4 4a1.5 1.5 0 1 0 0 .01M4 16l4-4 3 3 4-4 5 5"
                                           Stroke="#1E293B" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round"/>
@@ -259,12 +267,12 @@
                 </Grid>
             </glass:LiquidGlassSurface>
 
-            <!-- Subtle bottom-right resize grip indicator (fades in on hover, invisible in silent idle mode) -->
+            <!-- Subtle bottom-right resize grip tucked inside corner curve (zero collision with BottomToolbarPill!) -->
             <Viewbox x:Name="ResizeGripIndicator"
-                     Width="13" Height="13"
+                     Width="10" Height="10"
                      HorizontalAlignment="Right"
                      VerticalAlignment="Bottom"
-                     Margin="0,0,10,10"
+                     Margin="0,0,7,7"
                      IsHitTestVisible="False"
                      Opacity="0">
                 <Viewbox.Transitions>
@@ -274,7 +282,7 @@
                 </Viewbox.Transitions>
                 <Path x:Name="IconResizeGrip" Width="16" Height="16"
                       Data="M14 6L6 14M14 10.5L10.5 14"
-                      Stroke="#88FFFFFF" StrokeThickness="1.6" StrokeLineCap="Round"/>
+                      Stroke="#88FFFFFF" StrokeThickness="1.8" StrokeLineCap="Round"/>
             </Viewbox>
 
             <!-- Invisible 8-way custom pointer-captured resize edges around the glass card -->
@@ -311,7 +319,7 @@
                 <Border Background="Transparent"
                         Cursor="SizeAll"
                         PointerPressed="OnCollapsedPillPointerPressed">
-                    <Grid Margin="15,0,12,0" ColumnDefinitions="Auto,*,Auto,Auto">
+                    <Grid Margin="14,0,10,0" ColumnDefinitions="Auto,*,Auto,Auto">
                         <Viewbox Width="13" Height="13" VerticalAlignment="Center">
                             <Path x:Name="CollapsedPinIcon" Width="24" Height="24"
                                   Data="M14 4v5.5l2.5 2.5v2H13v6l-1 1-1-1v-6H7.5v-2L10 9.5V4h4z"

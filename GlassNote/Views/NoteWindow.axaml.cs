@@ -129,8 +129,8 @@ public partial class NoteWindow : Window
     }
 
     private const double OuterMargin = 8.0;
-    private const double MinNoteWidth = 280.0;
-    private const double MinNoteHeight = 210.0;
+    private const double MinNoteWidth = 316.0;
+    private const double MinNoteHeight = 230.0;
     private const double MaxNoteWidth = 1280.0;
     private const double MaxNoteHeight = 1120.0;
     private const double CollapsedPillWidth = 304.0;
@@ -300,12 +300,20 @@ public partial class NoteWindow : Window
 
     private void OnWindowResized(object? sender, SizeChangedEventArgs e)
     {
+        UpdateDragHandleVisibility();
         InvalidateGlassVisuals();
         if (!_isApplyingGeometry && !_note.IsCollapsed)
         {
             _snapSaveTimer.Stop();
             _snapSaveTimer.Start();
         }
+    }
+
+    private void UpdateDragHandleVisibility()
+    {
+        // Hide the centered drag pill when the note is narrowed below 332 DIP so it never crowds the right 4-button group
+        double cardWidth = Math.Max(0, Width - OuterMargin * 2);
+        DragHandlePill.IsVisible = cardWidth >= 332.0;
     }
 
     private void InvalidateGlassVisuals()
@@ -379,8 +387,8 @@ public partial class NoteWindow : Window
     {
         var recipe = GlassStyleMetadata.GetRecipe(_note.Style);
 
-        ApplyRecipeToSurface(GlassHost, recipe);
-        ApplyRecipeToSurface(CollapsedGlass, recipe);
+        ApplyRecipeToSurface(GlassHost, recipe, isCompactPill: false);
+        ApplyRecipeToSurface(CollapsedGlass, recipe, isCompactPill: true);
 
         UpdatePaletteSwatchSelection();
         EvaluateAdaptiveContrast(force: true);
@@ -388,10 +396,10 @@ public partial class NoteWindow : Window
         InvalidateGlassVisuals();
     }
 
-    private static void ApplyRecipeToSurface(LiquidGlassSurface surface, GlassNoteRecipe r)
+    private static void ApplyRecipeToSurface(LiquidGlassSurface surface, GlassNoteRecipe r, bool isCompactPill)
     {
         surface.Preset = r.BasePreset;
-        surface.BlurRadius = r.BlurRadius;
+        surface.BlurRadius = isCompactPill ? Math.Min(r.BlurRadius, 18.0) : r.BlurRadius;
         surface.RefractionThickness = r.RefractionThickness;
         surface.RefractionDistance = r.RefractionDistance;
         surface.Dispersion = r.Dispersion;
@@ -508,8 +516,8 @@ public partial class NoteWindow : Window
             if (_note.X != int.MinValue && _note.Y != int.MinValue)
                 Position = new PixelPoint(_note.X, _note.Y);
 
-            double w = Math.Clamp(_note.Width, 280, 1200);
-            double h = Math.Clamp(_note.Height, 220, 1100);
+            double w = Math.Clamp(_note.Width, MinNoteWidth, MaxNoteWidth);
+            double h = Math.Clamp(_note.Height, MinNoteHeight, MaxNoteHeight);
             _note.Width = w;
             _note.Height = h;
 
@@ -523,6 +531,7 @@ public partial class NoteWindow : Window
                 Width = w + OuterMargin * 2;
                 Height = h + OuterMargin * 2;
             }
+            UpdateDragHandleVisibility();
         }
         finally
         {
@@ -536,8 +545,8 @@ public partial class NoteWindow : Window
         _note.Y = Position.Y;
         if (!_note.IsCollapsed)
         {
-            _note.Width = Math.Max(280, Width - OuterMargin * 2);
-            _note.Height = Math.Max(220, Height - OuterMargin * 2);
+            _note.Width = Math.Max(MinNoteWidth, Width - OuterMargin * 2);
+            _note.Height = Math.Max(MinNoteHeight, Height - OuterMargin * 2);
         }
     }
 
@@ -580,8 +589,8 @@ public partial class NoteWindow : Window
             {
                 if (!initial)
                 {
-                    _note.Width = Math.Max(280, Width - OuterMargin * 2);
-                    _note.Height = Math.Max(220, Height - OuterMargin * 2);
+                    _note.Width = Math.Max(MinNoteWidth, Width - OuterMargin * 2);
+                    _note.Height = Math.Max(MinNoteHeight, Height - OuterMargin * 2);
                 }
                 PalettePopover.IsVisible = false;
                 ExpandedRoot.IsVisible = false;
@@ -594,8 +603,9 @@ public partial class NoteWindow : Window
             {
                 CollapsedRoot.IsVisible = false;
                 ExpandedRoot.IsVisible = true;
-                Width = Math.Max(280, _note.Width) + OuterMargin * 2;
-                Height = Math.Max(220, _note.Height) + OuterMargin * 2;
+                Width = Math.Max(MinNoteWidth, _note.Width) + OuterMargin * 2;
+                Height = Math.Max(MinNoteHeight, _note.Height) + OuterMargin * 2;
+                UpdateDragHandleVisibility();
             }
         }
         finally

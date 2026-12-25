@@ -101,8 +101,8 @@ public sealed class NoteStorageService : IDisposable
                         Style = GlassStyleKind.Dark,
                         IsOpen = true,
                         IsPinned = false,
-                        Width = 400,
-                        Height = 470,
+                        Width = 340,
+                        Height = 550,
                         Blocks =
                         {
                             new NoteBlock { Kind = NoteBlockKind.Heading, Text = "GlassNote · 液态玻璃便签", IsBold = true },
@@ -127,8 +127,8 @@ public sealed class NoteStorageService : IDisposable
             IsOpen = true,
             IsPinned = false,
             IsCollapsed = false,
-            Width = 390,
-            Height = 450,
+            Width = 340,
+            Height = 550,
             CreatedAt = DateTime.Now,
             UpdatedAt = DateTime.Now,
             Blocks =
