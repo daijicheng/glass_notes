@@ -27,7 +27,7 @@
 
             <!-- Layer 2: Authentic LiquidGlassAvaloniaUI Snell Optical Refraction Surface -->
             <glass:LiquidGlassSurface x:Name="GlassHost"
-                                      Preset="Regular"
+                                      Preset="Frosted"
                                       CornerRadius="28"
                                       CornerSmoothing="1.0"
                                       Background="Transparent">
@@ -274,7 +274,7 @@
                                                CornerRadiusValue="23"
                                                CornerSmoothing="1.0"/>
             <glass:LiquidGlassSurface x:Name="CollapsedGlass"
-                                      Preset="Regular"
+                                      Preset="Frosted"
                                       CornerRadius="23"
                                       CornerSmoothing="1.0"
                                       Background="Transparent">

@@ -89,7 +89,7 @@ public sealed class NoteStorageService : IDisposable
             {
                 Settings = new AppSettings
                 {
-                    DefaultStyle = GlassStyleKind.Regular,
+                    DefaultStyle = GlassStyleKind.Frosted,
                     AllowScreenCapture = false,
                     AutoStart = Win32Interop.IsAutoStartEnabled(),
                     AdaptiveTextContrast = true
@@ -98,7 +98,7 @@ public sealed class NoteStorageService : IDisposable
                 {
                     new NoteDocument
                     {
-                        Style = GlassStyleKind.Regular,
+                        Style = GlassStyleKind.Frosted,
                         IsOpen = true,
                         IsPinned = false,
                         Width = 400,

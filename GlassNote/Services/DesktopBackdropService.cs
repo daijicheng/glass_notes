@@ -42,6 +42,7 @@ public sealed class DesktopBackdropService : IDisposable
     private WriteableBitmap? _liveBitmap;
     private Bitmap? _wallpaperBitmap;
     private string? _loadedWallpaperPath;
+    private bool _hasFrozenLiveSnapshot;
 
     public string ActiveBackendName { get; private set; } = "Initializing";
     public bool AllowScreenCapture => _allowScreenCapture;
@@ -60,12 +61,14 @@ public sealed class DesktopBackdropService : IDisposable
         _allowScreenCapture = allowScreenCapture;
         if (allowScreenCapture)
         {
+            _hasFrozenLiveSnapshot = false;
             LoadWallpaperBackdrop();
-            ActiveBackendName = "Wallpaper (Screenshot-Friendly)";
+            ActiveBackendName = "壁纸真折射 (允许截屏)";
             Dispatcher.UIThread.Post(() => FrameUpdated?.Invoke(), DispatcherPriority.Render);
             return;
         }
 
+        _hasFrozenLiveSnapshot = false;
         if (_captureThread is not null && _captureThread.IsAlive)
             return;
 
@@ -90,13 +93,28 @@ public sealed class DesktopBackdropService : IDisposable
 
         if (allow)
         {
+            // Stop live DXGI capture first, then KEEP the last clean cross-app frame frozen!
+            // That way enabling screenshot mode preserves the exact full Liquid Glass refraction over CLion/apps/desktop!
             StopCaptureThread();
-            LoadWallpaperBackdrop();
-            ActiveBackendName = "Wallpaper (Screenshot-Friendly)";
+            if (_hasPendingUpload && Dispatcher.UIThread.CheckAccess())
+                UploadStagingToLiveBitmap();
+
+            if (_liveBitmap is not null && _vWidth > 0 && _vHeight > 0)
+            {
+                _hasFrozenLiveSnapshot = true;
+                ActiveBackendName = "锁帧跨 App 真折射 (允许截屏)";
+            }
+            else
+            {
+                _hasFrozenLiveSnapshot = false;
+                LoadWallpaperBackdrop();
+                ActiveBackendName = "壁纸真折射 (允许截屏)";
+            }
             Dispatcher.UIThread.Post(() => FrameUpdated?.Invoke(), DispatcherPriority.Render);
         }
         else
         {
+            _hasFrozenLiveSnapshot = false;
             Start(false);
         }
     }
@@ -104,7 +122,7 @@ public sealed class DesktopBackdropService : IDisposable
     /// <summary>Returns the current GPU-ready backdrop bitmap and its virtual-screen pixel bounds.</summary>
     public bool TryGetBackdrop(out Bitmap? bitmap, out PixelRect virtualBounds, out bool isWallpaperStretch)
     {
-        if (_allowScreenCapture)
+        if (_allowScreenCapture && !_hasFrozenLiveSnapshot)
         {
             if (_wallpaperBitmap is null) LoadWallpaperBackdrop();
             bitmap = _wallpaperBitmap;
@@ -126,12 +144,10 @@ public sealed class DesktopBackdropService : IDisposable
 
     /// <summary>
     /// Fast 16-point Rec.709 luminance probe (0.0 dark .. 1.0 bright) for adaptive text contrast.
-    /// Runs in ~0.01 ms directly against the cached pixel buffer.
+    /// Works identically in both live DXGI mode and screenshot mode (frozen snapshot or wallpaper).
     /// </summary>
     public double SampleRegionLuminance(PixelRect screenRegion)
     {
-        if (_allowScreenCapture) return 0.55;
-
         lock (_frameLock)
         {
             if (_publishedPixels.Length == 0 || _vWidth <= 0 || _vHeight <= 0)
@@ -372,24 +388,60 @@ public sealed class DesktopBackdropService : IDisposable
         }
     }
 
-    private void LoadWallpaperBackdrop()
+    private unsafe void LoadWallpaperBackdrop()
     {
+        RefreshVirtualBounds();
+        int targetW = Math.Max(1, _vWidth);
+        int targetH = Math.Max(1, _vHeight);
+
         try
         {
             string? path = Win32Interop.GetCurrentWallpaperPath();
             if (!string.IsNullOrEmpty(path) && path != _loadedWallpaperPath && File.Exists(path))
             {
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var codec = SKCodec.Create(fs);
-                if (codec is not null)
+                using var decoded = SKBitmap.Decode(fs);
+                if (decoded is not null && decoded.Width > 0 && decoded.Height > 0)
                 {
-                    var info = codec.Info;
-                    int targetW = Math.Min(info.Width, 1920);
-                    int targetH = Math.Max(1, (int)Math.Round(info.Height * (targetW / (double)info.Width)));
                     var scaledInfo = new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Opaque);
-                    using var bmp = new SKBitmap(scaledInfo);
-                    codec.GetPixels(scaledInfo, bmp.GetPixels());
-                    using var img = SKImage.FromBitmap(bmp);
+                    using var scaled = new SKBitmap(scaledInfo);
+                    // UniformToFill crop+scale so wallpaper matches Windows desktop 1:1 with zero black bars or InvalidScale!
+                    float srcAspect = decoded.Width / (float)decoded.Height;
+                    float dstAspect = targetW / (float)targetH;
+                    SKRect srcRect;
+                    if (srcAspect > dstAspect)
+                    {
+                        float cropW = decoded.Height * dstAspect;
+                        float dx = (decoded.Width - cropW) * 0.5f;
+                        srcRect = new SKRect(dx, 0, dx + cropW, decoded.Height);
+                    }
+                    else
+                    {
+                        float cropH = decoded.Width / dstAspect;
+                        float dy = (decoded.Height - cropH) * 0.5f;
+                        srcRect = new SKRect(0, dy, decoded.Width, dy + cropH);
+                    }
+
+                    using (var canvas = new SKCanvas(scaled))
+                    using (var paint = new SKPaint { IsAntialias = true })
+                    {
+                        canvas.DrawBitmap(decoded, srcRect, new SKRect(0, 0, targetW, targetH), paint);
+                    }
+
+                    // Populate _publishedPixels so luminance sampling is 100% accurate in wallpaper mode too!
+                    int byteCount = targetW * targetH * 4;
+                    lock (_frameLock)
+                    {
+                        if (_publishedPixels.Length == byteCount)
+                        {
+                            fixed (byte* dst = _publishedPixels)
+                            {
+                                Buffer.MemoryCopy((void*)scaled.GetPixels(), dst, byteCount, byteCount);
+                            }
+                        }
+                    }
+
+                    using var img = SKImage.FromBitmap(scaled);
                     using var encoded = img.Encode(SKEncodedImageFormat.Jpeg, 92);
                     using var ms = new MemoryStream(encoded.ToArray());
                     _wallpaperBitmap?.Dispose();

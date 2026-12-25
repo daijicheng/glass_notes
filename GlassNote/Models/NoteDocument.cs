@@ -42,7 +42,7 @@ public sealed class NoteBlock
 public sealed class NoteDocument
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
-    public GlassStyleKind Style { get; set; } = GlassStyleKind.Regular;
+    public GlassStyleKind Style { get; set; } = GlassStyleKind.Frosted;
     public bool IsPinned { get; set; }
     public bool IsCollapsed { get; set; }
     public bool IsOpen { get; set; } = true;
@@ -116,7 +116,7 @@ public sealed class NoteDocument
 
 public sealed class AppSettings
 {
-    public GlassStyleKind DefaultStyle { get; set; } = GlassStyleKind.Regular;
+    public GlassStyleKind DefaultStyle { get; set; } = GlassStyleKind.Frosted;
     public bool AllowScreenCapture { get; set; } = false;
     public bool AutoStart { get; set; } = false;
     public bool AdaptiveTextContrast { get; set; } = true;

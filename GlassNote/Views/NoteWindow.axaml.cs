@@ -151,6 +151,7 @@ public partial class NoteWindow : Window
     private NoteBlock? _focusedBlock;
     private bool _isPointerInside;
     private bool _useLightText;
+    private bool _toolbarUseLightIcons;
     private bool _isApplyingGeometry;
     private bool _isRebuildingBlocks;
     private DateTime _lastHeaderClickUtc = DateTime.MinValue;
@@ -307,6 +308,7 @@ public partial class NoteWindow : Window
     private void EvaluateAdaptiveContrast(bool force)
     {
         double lum = SampleCurrentBackdropLuminance();
+        double toolbarLum = SampleBottomToolbarLuminance();
 
         bool adaptive = _coordinator.Storage.Database.Settings.AdaptiveTextContrast;
         bool desiredLight;
@@ -321,9 +323,15 @@ public partial class NoteWindow : Window
             desiredLight = GlassStyleMetadata.ShouldUseLightText(_note.Style, lum + bias, adaptive);
         }
 
-        if (force || desiredLight != _useLightText)
+        // Independent luminance probe for the bottom editing capsule so B/I/U/S icons are NEVER dark-on-dark!
+        bool desiredToolbarLight = _note.Style == GlassStyleKind.Dark
+            || desiredLight
+            || toolbarLum < (_toolbarUseLightIcons ? 0.56 : 0.46);
+
+        if (force || desiredLight != _useLightText || desiredToolbarLight != _toolbarUseLightIcons)
         {
             _useLightText = desiredLight;
+            _toolbarUseLightIcons = desiredToolbarLight;
             ApplyAdaptivePaletteToUi();
         }
     }
@@ -336,6 +344,18 @@ public partial class NoteWindow : Window
         int h = Math.Max(16, (int)Math.Round((Height - OuterMargin * 2) * scale));
         return DesktopBackdropService.Shared.SampleRegionLuminance(
             new PixelRect(Position.X + pad, Position.Y + pad, w, h));
+    }
+
+    private double SampleBottomToolbarLuminance()
+    {
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        int pad = (int)Math.Round(OuterMargin * scale);
+        int innerW = Math.Max(16, (int)Math.Round((Width - OuterMargin * 2) * scale));
+        int innerH = Math.Max(16, (int)Math.Round((Height - OuterMargin * 2) * scale));
+        int stripH = Math.Max(12, (int)Math.Round(56 * scale));
+        int stripY = Position.Y + pad + Math.Max(0, innerH - stripH - (int)Math.Round(10 * scale));
+        return DesktopBackdropService.Shared.SampleRegionLuminance(
+            new PixelRect(Position.X + pad + innerW / 6, stripY, Math.Max(16, innerW * 2 / 3), stripH));
     }
 
     private void ApplyGlassPreset(bool forceRebuild)
@@ -392,7 +412,8 @@ public partial class NoteWindow : Window
             ? Brush("#38BDF8")
             : (_useLightText ? Brush("#94A3B8") : Brush("#475569"));
 
-        BottomToolbarPill.Preset = _useLightText
+        // Keep the rich smoked Liquid Glass volume on the bottom capsule that the user loves!
+        BottomToolbarPill.Preset = _toolbarUseLightIcons
             ? LiquidGlassPreset.Dark
             : LiquidGlassPreset.Frosted;
 
@@ -1311,10 +1332,10 @@ public partial class NoteWindow : Window
 
     private void UpdateToolbarButtonVisuals()
     {
-        bool toolbarDark = _useLightText || _note.Style == GlassStyleKind.Dark;
+        bool toolbarDark = _toolbarUseLightIcons || _note.Style == GlassStyleKind.Dark;
         var normalFg = toolbarDark ? Brush("#F1F5F9") : Brush("#1E293B");
         var activeFg = toolbarDark ? Brush("#60A5FA") : Brush("#0A84FF");
-        var activeBg = toolbarDark ? Brush("#360A84FF") : Brush("#2A0A84FF");
+        var activeBg = toolbarDark ? Brush("#3C0A84FF") : Brush("#2A0A84FF");
 
         ToolbarDivider.Background = toolbarDark ? Brush("#30FFFFFF") : Brush("#260F172A");
 
