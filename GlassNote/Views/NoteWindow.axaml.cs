@@ -123,7 +123,7 @@ public partial class NoteWindow : Window
         CollapsedBadgeText = this.FindControl<TextBlock>(nameof(CollapsedBadgeText))!;
         IconExpandPill = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconExpandPill))!;
     }
-    private const double OuterMargin = 14.0;
+    private const double OuterMargin = 28.0;
     private const double CollapsedPillWidth = 304.0;
     private const double CollapsedPillHeight = 46.0;
     private const int MagneticSnapPx = 14;
@@ -234,6 +234,7 @@ public partial class NoteWindow : Window
         if (hwnd != IntPtr.Zero)
         {
             Win32Interop.ApplyStickyWindowStyle(hwnd);
+            Win32Interop.DisableDwmWindowFrame(hwnd);
             Win32Interop.SetExcludeFromCapture(hwnd, !_coordinator.Storage.Database.Settings.AllowScreenCapture);
         }
 
@@ -381,6 +382,10 @@ public partial class NoteWindow : Window
         surface.Tint = r.Tint;
         surface.GlareIntensity = r.GlareIntensity;
         surface.FresnelIntensity = r.FresnelIntensity;
+        // Keep shadow radius strictly inside the 28px transparent perimeter so zero rectangular clipping can ever occur!
+        surface.ShadowExpand = 6.5;
+        surface.ShadowIntensity = 0.22;
+        surface.ShadowOffset = new Vector(0, 4);
     }
 
     private void ApplyAdaptivePaletteToUi()

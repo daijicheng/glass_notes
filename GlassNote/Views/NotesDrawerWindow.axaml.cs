@@ -66,6 +66,9 @@ public partial class NotesDrawerWindow : Window
 
     private void OnWindowOpened(object? sender, EventArgs e)
     {
+        var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (hwnd != IntPtr.Zero)
+            Win32Interop.DisableDwmWindowFrame(hwnd);
         ApplyCaptureAffinity(!_coordinator.Storage.Database.Settings.AllowScreenCapture);
         RefreshNotes();
         InvalidateBackdrop();

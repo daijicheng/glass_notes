@@ -15,8 +15,8 @@
         CanResize="False"
         Icon="/Assets/app_icon.ico">
 
-    <!-- 14px transparent perimeter lets LiquidGlassSurface drop shadow bloom naturally with zero hard clipping -->
-    <Grid x:Name="OuterFrame" Margin="14" Background="{x:Null}">
+    <!-- 28px transparent perimeter guarantees the soft shadow fades to alpha=0 well inside window bounds (zero clipped rectangle!) -->
+    <Grid x:Name="OuterFrame" Margin="28" Background="{x:Null}">
 
         <!-- ==================== EXPANDED NOTE VIEW ==================== -->
         <Grid x:Name="ExpandedRoot" Background="{x:Null}" DragDrop.AllowDrop="True">
@@ -27,9 +27,12 @@
 
             <!-- Layer 2: Authentic LiquidGlassAvaloniaUI Snell Optical Refraction Surface -->
             <glass:LiquidGlassSurface x:Name="GlassHost"
-                                      Preset="Frosted"
+                                      Preset="Dark"
                                       CornerRadius="28"
                                       CornerSmoothing="1.0"
+                                      ShadowExpand="6.5"
+                                      ShadowIntensity="0.22"
+                                      ShadowOffset="0,4"
                                       Background="Transparent">
                 <Grid x:Name="NoteInnerGrid" Background="Transparent">
 
@@ -274,9 +277,12 @@
                                                CornerRadiusValue="23"
                                                CornerSmoothing="1.0"/>
             <glass:LiquidGlassSurface x:Name="CollapsedGlass"
-                                      Preset="Frosted"
+                                      Preset="Dark"
                                       CornerRadius="23"
                                       CornerSmoothing="1.0"
+                                      ShadowExpand="6.0"
+                                      ShadowIntensity="0.20"
+                                      ShadowOffset="0,3"
                                       Background="Transparent">
                 <Border Background="Transparent"
                         Cursor="SizeAll"

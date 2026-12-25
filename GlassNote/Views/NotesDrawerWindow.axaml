@@ -4,8 +4,8 @@
         xmlns:controls="clr-namespace:GlassNote.Controls"
         x:Class="GlassNote.Views.NotesDrawerWindow"
         Title="GlassNote · 所有便签"
-        Width="448"
-        Height="588"
+        Width="476"
+        Height="616"
         WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
@@ -14,13 +14,23 @@
         Topmost="True"
         Icon="/Assets/app_icon.ico">
 
-    <Grid Margin="14" Background="{x:Null}">
+    <Grid Margin="28" Background="{x:Null}">
         <controls:LiveGlassBackdropControl x:Name="DrawerBackdrop"
                                            CornerRadiusValue="28"
                                            CornerSmoothing="1.0"/>
 
         <glass:LiquidGlassSurface x:Name="DrawerGlass"
                                   Preset="Dark"
+                                  BlurRadius="26"
+                                  RefractionThickness="12"
+                                  RefractionDistance="0.022"
+                                  Dispersion="2.0"
+                                  Tint="#A40E121A"
+                                  GlareIntensity="0.72"
+                                  FresnelIntensity="0.22"
+                                  ShadowExpand="6.5"
+                                  ShadowIntensity="0.22"
+                                  ShadowOffset="0,4"
                                   CornerRadius="28"
                                   CornerSmoothing="1.0"
                                   Background="Transparent">
