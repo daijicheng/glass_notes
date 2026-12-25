@@ -360,31 +360,27 @@ public partial class NoteWindow : Window
 
     private void ApplyGlassPreset(bool forceRebuild)
     {
-        var preset = GlassStyleMetadata.ToPreset(_note.Style);
-        var customTint = GlassStyleMetadata.GetCustomTint(_note.Style);
+        var recipe = GlassStyleMetadata.GetRecipe(_note.Style);
 
-        GlassHost.Preset = preset;
-        CollapsedGlass.Preset = preset;
-
-        if (customTint.HasValue)
-        {
-            GlassHost.Tint = customTint.Value;
-            CollapsedGlass.Tint = customTint.Value;
-        }
-        else
-        {
-            GlassHost.ClearValue(LiquidGlassControlBase.TintProperty);
-            CollapsedGlass.ClearValue(LiquidGlassControlBase.TintProperty);
-        }
-
-        BottomToolbarPill.Preset = _note.Style == GlassStyleKind.Dark
-            ? LiquidGlassPreset.Dark
-            : LiquidGlassPreset.Frosted;
+        ApplyRecipeToSurface(GlassHost, recipe);
+        ApplyRecipeToSurface(CollapsedGlass, recipe);
 
         UpdatePaletteSwatchSelection();
         EvaluateAdaptiveContrast(force: true);
         if (forceRebuild) RebuildBlocksVisualTree();
         InvalidateGlassVisuals();
+    }
+
+    private static void ApplyRecipeToSurface(LiquidGlassSurface surface, GlassNoteRecipe r)
+    {
+        surface.Preset = r.BasePreset;
+        surface.BlurRadius = r.BlurRadius;
+        surface.RefractionThickness = r.RefractionThickness;
+        surface.RefractionDistance = r.RefractionDistance;
+        surface.Dispersion = r.Dispersion;
+        surface.Tint = r.Tint;
+        surface.GlareIntensity = r.GlareIntensity;
+        surface.FresnelIntensity = r.FresnelIntensity;
     }
 
     private void ApplyAdaptivePaletteToUi()

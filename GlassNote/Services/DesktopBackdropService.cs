@@ -235,21 +235,22 @@ public sealed class DesktopBackdropService : IDisposable
 
     private void CaptureLoop(CancellationToken token)
     {
-        DxgiDesktopCapturer? dxgi = new DxgiDesktopCapturer();
+        bool hdrEnabled = Win32Interop.IsWindowsHdrEnabled();
+        DxgiDesktopCapturer? dxgi = hdrEnabled ? null : new DxgiDesktopCapturer();
         bool useDxgi = false;
-        try
+        if (!hdrEnabled && dxgi is not null)
         {
-            useDxgi = dxgi.Initialize();
-        }
-        catch
-        {
-            useDxgi = false;
+            try { useDxgi = dxgi.Initialize(); } catch { useDxgi = false; }
         }
 
-        ActiveBackendName = useDxgi ? "DXGI Desktop Duplication (GPU)" : "GDI WDA_EXCLUDEFROMCAPTURE";
+        ActiveBackendName = hdrEnabled
+            ? "HDR 无损色调映射 (DWM)"
+            : (useDxgi ? "DXGI Desktop Duplication (GPU)" : "DWM 无损捕获");
+
         int dxgiRetryCooldown = 0;
         var sw = Stopwatch.StartNew();
         long lastNotifyMs = 0;
+        byte[] gdiScratch = Array.Empty<byte>();
 
         try
         {
@@ -259,12 +260,12 @@ public sealed class DesktopBackdropService : IDisposable
                 if (curRect.Width != _vWidth || curRect.Height != _vHeight || curRect.Left != _vLeft || curRect.Top != _vTop)
                 {
                     RefreshVirtualBounds();
-                    if (useDxgi)
+                    if (useDxgi && dxgi is not null)
                     {
                         dxgi.Dispose();
                         dxgi = new DxgiDesktopCapturer();
                         useDxgi = dxgi.Initialize();
-                        ActiveBackendName = useDxgi ? "DXGI Desktop Duplication (GPU)" : "GDI WDA_EXCLUDEFROMCAPTURE";
+                        ActiveBackendName = useDxgi ? "DXGI Desktop Duplication (GPU)" : "DWM 无损捕获";
                     }
                 }
 
@@ -278,7 +279,7 @@ public sealed class DesktopBackdropService : IDisposable
 
                 bool updated = false;
 
-                if (useDxgi)
+                if (useDxgi && dxgi is not null)
                 {
                     // Completely lock-free DXGI acquire + GPU staging copy + pixel-diff check!
                     updated = dxgi.TryCaptureUpdates(workBuf, left, top, w, h, 80, out bool accessLost);
@@ -289,7 +290,7 @@ public sealed class DesktopBackdropService : IDisposable
                         dxgi = new DxgiDesktopCapturer();
                         Thread.Sleep(250);
                         useDxgi = !token.IsCancellationRequested && dxgi.Initialize();
-                        ActiveBackendName = useDxgi ? "DXGI Desktop Duplication (GPU)" : "GDI WDA_EXCLUDEFROMCAPTURE";
+                        ActiveBackendName = useDxgi ? "DXGI Desktop Duplication (GPU)" : "DWM 无损捕获";
                         if (useDxgi)
                         {
                             CaptureInitialGdiFrame();
@@ -303,10 +304,19 @@ public sealed class DesktopBackdropService : IDisposable
                 }
                 else
                 {
-                    updated = Win32Interop.CaptureScreenRegionBgra(left, top, w, h, workBuf);
-                    Thread.Sleep(60);
+                    // HDR-safe DWM tone-mapped capture with pixel-diff gating (0 redundant UI redraws when idle)
+                    if (gdiScratch.Length != workBuf.Length)
+                        gdiScratch = new byte[workBuf.Length];
 
-                    if (--dxgiRetryCooldown <= 0)
+                    if (Win32Interop.CaptureScreenRegionBgra(left, top, w, h, gdiScratch) &&
+                        Win32Interop.HasBufferChanged(gdiScratch, workBuf, w, h))
+                    {
+                        Buffer.BlockCopy(gdiScratch, 0, workBuf, 0, workBuf.Length);
+                        updated = true;
+                    }
+                    Thread.Sleep(updated ? 45 : 95);
+
+                    if (!hdrEnabled && dxgi is not null && --dxgiRetryCooldown <= 0)
                     {
                         dxgiRetryCooldown = 120;
                         try
@@ -336,7 +346,7 @@ public sealed class DesktopBackdropService : IDisposable
         }
         finally
         {
-            dxgi.Dispose();
+            dxgi?.Dispose();
         }
     }
 

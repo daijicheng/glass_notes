@@ -420,4 +420,49 @@ internal static class Win32Interop
             return false;
         }
     }
+
+    /// <summary>
+    /// Detects whether any connected monitor has Windows HDR enabled.
+    /// Legacy 8-bit DXGI DuplicateOutput clips HDR scRGB frames to overexposed yellow/white,
+    /// whereas DWM GDI BitBlt applies Windows' official HDR->SDR tone mapping accurately.
+    /// </summary>
+    public static bool IsWindowsHdrEnabled()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var root = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore", writable: false);
+            if (root is null) return false;
+            foreach (string subName in root.GetSubKeyNames())
+            {
+                using var sub = root.OpenSubKey(subName, writable: false);
+                if (sub?.GetValue("HDREnabled") is int v && v == 1)
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public static unsafe bool HasBufferChanged(byte[] a, byte[] b, int width, int height)
+    {
+        if (a.Length != b.Length || a.Length < width * height * 4) return true;
+        int stride = width * 4;
+        fixed (byte* pa = a)
+        fixed (byte* pb = b)
+        {
+            for (int y = 0; y < height; y += 16)
+            {
+                byte* ra = pa + (long)y * stride;
+                byte* rb = pb + (long)y * stride;
+                for (int x = 0; x < width; x += 16)
+                {
+                    int off = x * 4;
+                    if (ra[off] != rb[off] || ra[off + 1] != rb[off + 1] || ra[off + 2] != rb[off + 2])
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
 }

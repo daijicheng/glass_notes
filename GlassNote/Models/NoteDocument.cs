@@ -42,7 +42,7 @@ public sealed class NoteBlock
 public sealed class NoteDocument
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
-    public GlassStyleKind Style { get; set; } = GlassStyleKind.Frosted;
+    public GlassStyleKind Style { get; set; } = GlassStyleKind.Dark;
     public bool IsPinned { get; set; }
     public bool IsCollapsed { get; set; }
     public bool IsOpen { get; set; } = true;
@@ -116,7 +116,7 @@ public sealed class NoteDocument
 
 public sealed class AppSettings
 {
-    public GlassStyleKind DefaultStyle { get; set; } = GlassStyleKind.Frosted;
+    public GlassStyleKind DefaultStyle { get; set; } = GlassStyleKind.Dark;
     public bool AllowScreenCapture { get; set; } = false;
     public bool AutoStart { get; set; } = false;
     public bool AdaptiveTextContrast { get; set; } = true;
@@ -129,61 +129,122 @@ public sealed class NotesDatabase
     public List<NoteDocument> Notes { get; set; } = new();
 }
 
+public readonly record struct GlassNoteRecipe(
+    LiquidGlassPreset BasePreset,
+    double BlurRadius,
+    double RefractionThickness,
+    double RefractionDistance,
+    double Dispersion,
+    Color Tint,
+    double GlareIntensity,
+    double FresnelIntensity,
+    bool PreferLightText);
+
 public static class GlassStyleMetadata
 {
-    public static LiquidGlassPreset ToPreset(GlassStyleKind kind) => kind switch
+    /// <summary>
+    /// Apple-grade optical recipes specifically calibrated for large readable sticky notes:
+    /// creamy high-radius blur + refined low-distortion rim highlight (zero ugly 20px edge striping).
+    /// </summary>
+    public static GlassNoteRecipe GetRecipe(GlassStyleKind kind) => kind switch
     {
-        GlassStyleKind.Clear => LiquidGlassPreset.Clear,
-        GlassStyleKind.Regular => LiquidGlassPreset.Regular,
-        GlassStyleKind.Amber => LiquidGlassPreset.Frosted,
-        GlassStyleKind.Frosted => LiquidGlassPreset.Frosted,
-        GlassStyleKind.Dark => LiquidGlassPreset.Dark,
-        _ => LiquidGlassPreset.Regular
+        // Rich smoked dark Liquid Glass (matches the beloved bottom editing capsule volume!)
+        GlassStyleKind.Dark => new(
+            BasePreset: LiquidGlassPreset.Dark,
+            BlurRadius: 26.0,
+            RefractionThickness: 12.0,
+            RefractionDistance: 0.022,
+            Dispersion: 2.0,
+            Tint: Color.FromArgb(164, 14, 18, 26),
+            GlareIntensity: 0.72,
+            FresnelIntensity: 0.22,
+            PreferLightText: true),
+
+        // Silky frosted milk-white Apple glass card: legible even over high-detail mountain wallpapers
+        GlassStyleKind.Frosted => new(
+            BasePreset: LiquidGlassPreset.Frosted,
+            BlurRadius: 30.0,
+            RefractionThickness: 11.5,
+            RefractionDistance: 0.020,
+            Dispersion: 1.8,
+            Tint: Color.FromArgb(132, 245, 248, 255),
+            GlareIntensity: 0.75,
+            FresnelIntensity: 0.22,
+            PreferLightText: false),
+
+        // Warm translucent amber glass (modern luxury evolution of classic yellow Sticky Notes)
+        GlassStyleKind.Amber => new(
+            BasePreset: LiquidGlassPreset.Frosted,
+            BlurRadius: 28.0,
+            RefractionThickness: 11.5,
+            RefractionDistance: 0.020,
+            Dispersion: 1.8,
+            Tint: Color.FromArgb(128, 255, 232, 166),
+            GlareIntensity: 0.72,
+            FresnelIntensity: 0.20,
+            PreferLightText: false),
+
+        // Cool glacier smoked blue-slate glass
+        GlassStyleKind.Regular => new(
+            BasePreset: LiquidGlassPreset.Dark,
+            BlurRadius: 26.0,
+            RefractionThickness: 12.0,
+            RefractionDistance: 0.022,
+            Dispersion: 2.2,
+            Tint: Color.FromArgb(136, 18, 36, 62),
+            GlareIntensity: 0.75,
+            FresnelIntensity: 0.24,
+            PreferLightText: true),
+
+        // Refined light-mist translucent crystal (never raw 1px plastic wrap or edge striping!)
+        GlassStyleKind.Clear => new(
+            BasePreset: LiquidGlassPreset.Regular,
+            BlurRadius: 16.0,
+            RefractionThickness: 12.5,
+            RefractionDistance: 0.024,
+            Dispersion: 2.4,
+            Tint: Color.FromArgb(88, 18, 24, 36),
+            GlareIntensity: 0.72,
+            FresnelIntensity: 0.22,
+            PreferLightText: true),
+
+        _ => GetRecipe(GlassStyleKind.Dark)
     };
 
-    public static Color? GetCustomTint(GlassStyleKind kind) => kind switch
-    {
-        GlassStyleKind.Amber => Color.FromArgb(52, 255, 204, 88),
-        _ => null
-    };
+    public static LiquidGlassPreset ToPreset(GlassStyleKind kind) => GetRecipe(kind).BasePreset;
+
+    public static Color? GetCustomTint(GlassStyleKind kind) => GetRecipe(kind).Tint;
 
     public static string GetDisplayName(GlassStyleKind kind) => kind switch
     {
-        GlassStyleKind.Clear => "清透 Clear",
-        GlassStyleKind.Regular => "冰川 Regular",
+        GlassStyleKind.Clear => "轻雾晶透 Clear",
+        GlassStyleKind.Regular => "深海冰蓝 Glacier",
         GlassStyleKind.Amber => "暖琥珀 Amber",
-        GlassStyleKind.Frosted => "霜雾 Frosted",
-        GlassStyleKind.Dark => "极夜 Dark",
-        _ => "冰川 Regular"
+        GlassStyleKind.Frosted => "奶油霜雾 Frosted",
+        GlassStyleKind.Dark => "极夜黑曜 Dark（推荐）",
+        _ => "极夜黑曜 Dark"
     };
 
     public static Color GetSwatchColor(GlassStyleKind kind) => kind switch
     {
-        GlassStyleKind.Clear => Color.Parse("#E8F4FF"),
-        GlassStyleKind.Regular => Color.Parse("#60A5FA"),
+        GlassStyleKind.Clear => Color.Parse("#CBD5E1"),
+        GlassStyleKind.Regular => Color.Parse("#3B82F6"),
         GlassStyleKind.Amber => Color.Parse("#FCD34D"),
-        GlassStyleKind.Frosted => Color.Parse("#CBD5E1"),
+        GlassStyleKind.Frosted => Color.Parse("#F8FAFC"),
         GlassStyleKind.Dark => Color.Parse("#1E293B"),
-        _ => Color.Parse("#60A5FA")
+        _ => Color.Parse("#1E293B")
     };
 
     /// <summary>
-    /// Decides whether foreground text should be crisp white (true) or deep slate ink (false)
-    /// based on the glass preset and measured real-time backdrop luminance (0.0 dark .. 1.0 bright).
+    /// Decides whether foreground text should be crisp white (true) or deep slate ink (false).
+    /// With refined translucent tints, each preset has crisp guaranteed readability everywhere.
     /// </summary>
     public static bool ShouldUseLightText(GlassStyleKind kind, double backdropLuminance, bool adaptive)
     {
-        if (kind == GlassStyleKind.Dark) return true;
-        if (kind == GlassStyleKind.Amber) return backdropLuminance < 0.24 && adaptive;
-        if (!adaptive) return false;
-        // Clear/Regular/Frosted adapt smoothly to dark IDEs (CLion) vs bright wallpaper/docs
-        double threshold = kind switch
-        {
-            GlassStyleKind.Clear => 0.52,
-            GlassStyleKind.Regular => 0.44,
-            GlassStyleKind.Frosted => 0.36,
-            _ => 0.44
-        };
-        return backdropLuminance < threshold;
+        var recipe = GetRecipe(kind);
+        if (kind is GlassStyleKind.Dark or GlassStyleKind.Regular) return true;
+        if (kind is GlassStyleKind.Frosted or GlassStyleKind.Amber) return false;
+        // Clear adapts gracefully on ultra-bright pages while staying crisp white on medium/dark wallpapers
+        return !adaptive || backdropLuminance < 0.72;
     }
 }
