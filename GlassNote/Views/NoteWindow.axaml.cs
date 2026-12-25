@@ -70,6 +70,8 @@ public partial class NoteWindow : Window
     private Border CollapsedBadge = null!;
     private TextBlock CollapsedBadgeText = null!;
     private Avalonia.Controls.Shapes.Path IconExpandPill = null!;
+    private Viewbox ResizeGripIndicator = null!;
+    private Avalonia.Controls.Shapes.Path IconResizeGrip = null!;
 
     private void InitializeComponent()
     {
@@ -122,11 +124,25 @@ public partial class NoteWindow : Window
         CollapsedBadge = this.FindControl<Border>(nameof(CollapsedBadge))!;
         CollapsedBadgeText = this.FindControl<TextBlock>(nameof(CollapsedBadgeText))!;
         IconExpandPill = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconExpandPill))!;
+        ResizeGripIndicator = this.FindControl<Viewbox>(nameof(ResizeGripIndicator))!;
+        IconResizeGrip = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconResizeGrip))!;
     }
-    private const double OuterMargin = 28.0;
+
+    private const double OuterMargin = 8.0;
+    private const double MinNoteWidth = 280.0;
+    private const double MinNoteHeight = 210.0;
+    private const double MaxNoteWidth = 1280.0;
+    private const double MaxNoteHeight = 1120.0;
     private const double CollapsedPillWidth = 304.0;
     private const double CollapsedPillHeight = 46.0;
     private const int MagneticSnapPx = 14;
+
+    // Custom frameless 8-way resize drag state
+    private string? _resizeDir;
+    private PixelPoint _resizeStartMousePx;
+    private PixelPoint _resizeStartWinPos;
+    private double _resizeStartW;
+    private double _resizeStartH;
 
     private static readonly FontFamily UiFont = new("Microsoft YaHei UI, Segoe UI");
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Courier New");
@@ -382,10 +398,11 @@ public partial class NoteWindow : Window
         surface.Tint = r.Tint;
         surface.GlareIntensity = r.GlareIntensity;
         surface.FresnelIntensity = r.FresnelIntensity;
-        // Keep shadow radius strictly inside the 28px transparent perimeter so zero rectangular clipping can ever occur!
-        surface.ShadowExpand = 6.5;
-        surface.ShadowIntensity = 0.22;
-        surface.ShadowOffset = new Vector(0, 4);
+        // Disable internal pre-backdrop shadow so OpticalHostControl's rectangular BackdropEffect AABB
+        // never produces sharp grey corner triangles on transparent desktop windows!
+        surface.ShadowExpand = 0;
+        surface.ShadowIntensity = 0;
+        surface.ShadowOffset = default;
     }
 
     private void ApplyAdaptivePaletteToUi()
@@ -406,6 +423,7 @@ public partial class NoteWindow : Window
         IconCollapse.Stroke = iconStroke;
         IconClose.Stroke = iconStroke;
         IconExpandPill.Stroke = iconStroke;
+        IconResizeGrip.Stroke = _useLightText ? Brush("#88FFFFFF") : Brush("#780F172A");
         DragHandlePill.Background = _useLightText ? Brush("#44FFFFFF") : Brush("#360F172A");
 
         CollapsedTitleText.Foreground = _useLightText ? Brush("#F8FAFC") : Brush("#0F172A");
@@ -474,9 +492,10 @@ public partial class NoteWindow : Window
 
     private void UpdateChromeVisibility()
     {
-        bool show = _isPointerInside || PalettePopover.IsVisible || IsActive;
+        bool show = _isPointerInside || PalettePopover.IsVisible || IsActive || _resizeDir is not null;
         TopChromeBar.Opacity = show ? 1.0 : 0.0;
         BottomToolbarPill.Opacity = show ? 1.0 : 0.0;
+        ResizeGripIndicator.Opacity = show ? 0.85 : 0.0;
         TopChromeBar.IsHitTestVisible = show;
         BottomToolbarPill.IsHitTestVisible = show;
     }
@@ -633,21 +652,98 @@ public partial class NoteWindow : Window
     private void OnResizeEdgePressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
-        if (sender is not Control { Tag: string dir }) return;
+        if (sender is not Control { Tag: string dir } edgeCtrl) return;
 
-        WindowEdge edge = dir switch
+        e.Handled = true;
+        _resizeDir = dir;
+        _resizeStartMousePx = this.PointToScreen(e.GetPosition(this));
+        _resizeStartWinPos = Position;
+        _resizeStartW = Width;
+        _resizeStartH = Height;
+        e.Pointer.Capture(edgeCtrl);
+        UpdateChromeVisibility();
+    }
+
+    private void OnResizeEdgeMoved(object? sender, PointerEventArgs e)
+    {
+        if (_resizeDir is null) return;
+        e.Handled = true;
+
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        var curMousePx = this.PointToScreen(e.GetPosition(this));
+        double dxDip = (curMousePx.X - _resizeStartMousePx.X) / scale;
+        double dyDip = (curMousePx.Y - _resizeStartMousePx.Y) / scale;
+
+        double minWinW = MinNoteWidth + OuterMargin * 2;
+        double maxWinW = MaxNoteWidth + OuterMargin * 2;
+        double minWinH = MinNoteHeight + OuterMargin * 2;
+        double maxWinH = MaxNoteHeight + OuterMargin * 2;
+
+        double newW = _resizeStartW;
+        double newH = _resizeStartH;
+        int newX = _resizeStartWinPos.X;
+        int newY = _resizeStartWinPos.Y;
+
+        if (_resizeDir.Contains('E'))
         {
-            "N" => WindowEdge.North,
-            "S" => WindowEdge.South,
-            "W" => WindowEdge.West,
-            "E" => WindowEdge.East,
-            "NW" => WindowEdge.NorthWest,
-            "NE" => WindowEdge.NorthEast,
-            "SW" => WindowEdge.SouthWest,
-            "SE" => WindowEdge.SouthEast,
-            _ => WindowEdge.SouthEast
-        };
-        BeginResizeDrag(edge, e);
+            newW = Math.Clamp(_resizeStartW + dxDip, minWinW, maxWinW);
+        }
+        else if (_resizeDir.Contains('W'))
+        {
+            newW = Math.Clamp(_resizeStartW - dxDip, minWinW, maxWinW);
+            double actualDeltaW = newW - _resizeStartW;
+            newX = _resizeStartWinPos.X - (int)Math.Round(actualDeltaW * scale);
+        }
+
+        if (_resizeDir.Contains('S'))
+        {
+            newH = Math.Clamp(_resizeStartH + dyDip, minWinH, maxWinH);
+        }
+        else if (_resizeDir.Contains('N'))
+        {
+            newH = Math.Clamp(_resizeStartH - dyDip, minWinH, maxWinH);
+            double actualDeltaH = newH - _resizeStartH;
+            newY = _resizeStartWinPos.Y - (int)Math.Round(actualDeltaH * scale);
+        }
+
+        _isApplyingGeometry = true;
+        try
+        {
+            if (newX != Position.X || newY != Position.Y)
+                Position = new PixelPoint(newX, newY);
+            Width = newW;
+            Height = newH;
+        }
+        finally
+        {
+            _isApplyingGeometry = false;
+        }
+
+        InvalidateGlassVisuals();
+    }
+
+    private void OnResizeEdgeReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_resizeDir is null) return;
+        e.Handled = true;
+        FinishResize(e.Pointer);
+    }
+
+    private void OnResizeCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_resizeDir is null) return;
+        FinishResize(null);
+    }
+
+    private void FinishResize(IPointer? pointer)
+    {
+        _resizeDir = null;
+        pointer?.Capture(null);
+        SyncWindowGeometryToModel();
+        _coordinator.Storage.ScheduleSave(notifyUi: false);
+        EvaluateAdaptiveContrast(force: false);
+        InvalidateGlassVisuals();
+        UpdateChromeVisibility();
     }
 
     // =========================================================================

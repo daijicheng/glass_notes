@@ -15,8 +15,8 @@
         CanResize="False"
         Icon="/Assets/app_icon.ico">
 
-    <!-- 28px transparent perimeter guarantees the soft shadow fades to alpha=0 well inside window bounds (zero clipped rectangle!) -->
-    <Grid x:Name="OuterFrame" Margin="28" Background="{x:Null}">
+    <!-- 8px transparent perimeter; ShadowIntensity=0 removes rectangular BackdropEffect corner triangles completely -->
+    <Grid x:Name="OuterFrame" Margin="8" Background="{x:Null}">
 
         <!-- ==================== EXPANDED NOTE VIEW ==================== -->
         <Grid x:Name="ExpandedRoot" Background="{x:Null}" DragDrop.AllowDrop="True">
@@ -30,9 +30,8 @@
                                       Preset="Dark"
                                       CornerRadius="28"
                                       CornerSmoothing="1.0"
-                                      ShadowExpand="6.5"
-                                      ShadowIntensity="0.22"
-                                      ShadowOffset="0,4"
+                                      ShadowExpand="0"
+                                      ShadowIntensity="0"
                                       Background="Transparent">
                 <Grid x:Name="NoteInnerGrid" Background="Transparent">
 
@@ -260,15 +259,41 @@
                 </Grid>
             </glass:LiquidGlassSurface>
 
-            <!-- Invisible 8-way frameless resize edges around the glass card -->
-            <Border Height="6" VerticalAlignment="Top" Margin="16,0" Background="Transparent" Cursor="SizeNorthSouth" Tag="N" PointerPressed="OnResizeEdgePressed"/>
-            <Border Height="6" VerticalAlignment="Bottom" Margin="16,0" Background="Transparent" Cursor="SizeNorthSouth" Tag="S" PointerPressed="OnResizeEdgePressed"/>
-            <Border Width="6" HorizontalAlignment="Left" Margin="0,16" Background="Transparent" Cursor="SizeWestEast" Tag="W" PointerPressed="OnResizeEdgePressed"/>
-            <Border Width="6" HorizontalAlignment="Right" Margin="0,16" Background="Transparent" Cursor="SizeWestEast" Tag="E" PointerPressed="OnResizeEdgePressed"/>
-            <Border Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Top" Background="Transparent" Cursor="TopLeftCorner" Tag="NW" PointerPressed="OnResizeEdgePressed"/>
-            <Border Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Top" Background="Transparent" Cursor="TopRightCorner" Tag="NE" PointerPressed="OnResizeEdgePressed"/>
-            <Border Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Bottom" Background="Transparent" Cursor="BottomLeftCorner" Tag="SW" PointerPressed="OnResizeEdgePressed"/>
-            <Border Width="14" Height="14" HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="Transparent" Cursor="BottomRightCorner" Tag="SE" PointerPressed="OnResizeEdgePressed"/>
+            <!-- Subtle bottom-right resize grip indicator (fades in on hover, invisible in silent idle mode) -->
+            <Viewbox x:Name="ResizeGripIndicator"
+                     Width="13" Height="13"
+                     HorizontalAlignment="Right"
+                     VerticalAlignment="Bottom"
+                     Margin="0,0,10,10"
+                     IsHitTestVisible="False"
+                     Opacity="0">
+                <Viewbox.Transitions>
+                    <Transitions>
+                        <DoubleTransition Property="Opacity" Duration="0:0:0.22"/>
+                    </Transitions>
+                </Viewbox.Transitions>
+                <Path x:Name="IconResizeGrip" Width="16" Height="16"
+                      Data="M14 6L6 14M14 10.5L10.5 14"
+                      Stroke="#88FFFFFF" StrokeThickness="1.6" StrokeLineCap="Round"/>
+            </Viewbox>
+
+            <!-- Invisible 8-way custom pointer-captured resize edges around the glass card -->
+            <Border Height="8" VerticalAlignment="Top" Margin="18,0" Background="Transparent" Cursor="SizeNorthSouth" Tag="N"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
+            <Border Height="8" VerticalAlignment="Bottom" Margin="18,0" Background="Transparent" Cursor="SizeNorthSouth" Tag="S"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
+            <Border Width="8" HorizontalAlignment="Left" Margin="0,18" Background="Transparent" Cursor="SizeWestEast" Tag="W"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
+            <Border Width="8" HorizontalAlignment="Right" Margin="0,18" Background="Transparent" Cursor="SizeWestEast" Tag="E"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
+            <Border Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Top" Background="Transparent" Cursor="TopLeftCorner" Tag="NW"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
+            <Border Width="18" Height="18" HorizontalAlignment="Right" VerticalAlignment="Top" Background="Transparent" Cursor="TopRightCorner" Tag="NE"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
+            <Border Width="18" Height="18" HorizontalAlignment="Left" VerticalAlignment="Bottom" Background="Transparent" Cursor="BottomLeftCorner" Tag="SW"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
+            <Border Width="22" Height="22" HorizontalAlignment="Right" VerticalAlignment="Bottom" Background="Transparent" Cursor="BottomRightCorner" Tag="SE"
+                    PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
         </Grid>
 
         <!-- ==================== COLLAPSED FLOATING PILL VIEW ==================== -->
@@ -280,9 +305,8 @@
                                       Preset="Dark"
                                       CornerRadius="23"
                                       CornerSmoothing="1.0"
-                                      ShadowExpand="6.0"
-                                      ShadowIntensity="0.20"
-                                      ShadowOffset="0,3"
+                                      ShadowExpand="0"
+                                      ShadowIntensity="0"
                                       Background="Transparent">
                 <Border Background="Transparent"
                         Cursor="SizeAll"
