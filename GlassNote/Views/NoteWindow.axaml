@@ -51,7 +51,10 @@
                             VerticalAlignment="Top"
                             Background="Transparent"
                             Cursor="SizeAll"
-                            PointerPressed="OnDragHeaderPointerPressed">
+                            PointerPressed="OnDragHeaderPointerPressed"
+                            PointerMoved="OnDragHeaderPointerMoved"
+                            PointerReleased="OnDragHeaderPointerReleased"
+                            PointerCaptureLost="OnDragHeaderPointerCaptureLost">
                         <!-- Hover Chrome: single-cell overlay guarantees DragHandlePill is strictly centered to the entire card (0.0px error!) -->
                         <Grid x:Name="TopChromeBar"
                               Margin="14,10,14,0"
@@ -318,7 +321,10 @@
                                       Background="Transparent">
                 <Border Background="Transparent"
                         Cursor="SizeAll"
-                        PointerPressed="OnCollapsedPillPointerPressed">
+                        PointerPressed="OnCollapsedPillPointerPressed"
+                        PointerMoved="OnDragHeaderPointerMoved"
+                        PointerReleased="OnDragHeaderPointerReleased"
+                        PointerCaptureLost="OnDragHeaderPointerCaptureLost">
                     <Grid Margin="14,0,10,0" ColumnDefinitions="Auto,*,Auto,Auto">
                         <Viewbox Width="13" Height="13" VerticalAlignment="Center">
                             <Path x:Name="CollapsedPinIcon" Width="24" Height="24"

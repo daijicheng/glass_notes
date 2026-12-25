@@ -130,6 +130,14 @@ public sealed class NotesDatabase
     public List<NoteDocument> Notes { get; set; } = new();
 }
 
+[JsonSourceGenerationOptions(
+    WriteIndented = true,
+    UseStringEnumConverter = true)]
+[JsonSerializable(typeof(NotesDatabase))]
+internal partial class GlassNoteJsonContext : JsonSerializerContext
+{
+}
+
 public readonly record struct GlassNoteRecipe(
     LiquidGlassPreset BasePreset,
     double BlurRadius,

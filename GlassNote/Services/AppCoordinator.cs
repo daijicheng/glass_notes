@@ -28,7 +28,9 @@ public sealed class AppCoordinator : IDisposable
     {
         Current = this;
         _lifetime = lifetime;
-        Storage = new NoteStorageService();
+        Storage = Program.PreloadedStorageTask is { } task
+            ? task.GetAwaiter().GetResult()
+            : new NoteStorageService();
         Hotkeys = new GlobalHotkeyService();
     }
 
@@ -38,7 +40,6 @@ public sealed class AppCoordinator : IDisposable
 
         Hotkeys.SummonRequested += SummonAllOrDrawer;
         Hotkeys.NewNoteRequested += () => CreateAndOpenNote();
-        Hotkeys.Start();
 
         if (!startMinimizedToTray)
         {
@@ -62,6 +63,9 @@ public sealed class AppCoordinator : IDisposable
                 OpenNoteWindow(note, activate: openNotes.Count == 1);
             }
         }
+
+        // Start global hotkeys right after the first window is presented so boot latency stays minimal
+        Dispatcher.UIThread.Post(() => Hotkeys.Start(), DispatcherPriority.Background);
     }
 
     public NoteWindow OpenNoteWindow(NoteDocument note, bool activate = true)

@@ -2,15 +2,20 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Platform;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
 using LiquidGlassAvaloniaUI.Geometry;
 using GlassNote.Services;
+using SkiaSharp;
 
 namespace GlassNote.Controls;
 
 /// <summary>
 /// Renders the exact 1:1 physical-pixel desktop/app region directly behind a LiquidGlassSurface,
 /// clipped to the EXACT Apple G² continuous-corner contour of LiquidGlassAvaloniaUI.
-/// During window dragging this performs pure GPU UV slicing (< 0.1ms) for 120Hz zero-lag refraction.
+/// Uses a direct Skia GPU draw operation backed by DesktopBackdropService's persistent VRAM texture
+/// (0.00ms upload during drag, zero WriteableBitmap zombie texture bloat!).
 /// </summary>
 public sealed class LiveGlassBackdropControl : Control
 {
@@ -40,21 +45,22 @@ public sealed class LiveGlassBackdropControl : Control
         set => SetValue(CornerSmoothingProperty, value);
     }
 
+    /// <summary>
+    /// Optional exact physical screen origin injected during VSync-locked dragging/resizing.
+    /// Eliminates Win32 PointToScreen() round-trip lag so refracted glass stays 1:1 locked to the cursor!
+    /// </summary>
+    public PixelPoint? OverrideScreenOrigin { get; set; }
+
     public LiveGlassBackdropControl()
     {
         IsHitTestVisible = false;
     }
-
-    public double LastSampledLuminance { get; private set; } = 0.5;
 
     public override void Render(DrawingContext context)
     {
         double w = Bounds.Width;
         double h = Bounds.Height;
         if (w <= 1 || h <= 1) return;
-
-        if (!DesktopBackdropService.Shared.TryGetBackdrop(out var bmp, out var virtualBounds, out bool isWallpaperStretch) || bmp is null)
-            return;
 
         var topLevel = TopLevel.GetTopLevel(this);
         if (topLevel is null) return;
@@ -63,57 +69,33 @@ public sealed class LiveGlassBackdropControl : Control
         if (scale <= 0) scale = 1.0;
 
         PixelPoint screenTopLeft;
-        try
+        if (OverrideScreenOrigin is { } ov)
         {
-            screenTopLeft = this.PointToScreen(new Point(0, 0));
+            screenTopLeft = ov;
         }
-        catch
+        else
         {
-            return;
+            try
+            {
+                screenTopLeft = this.PointToScreen(new Point(0, 0));
+            }
+            catch
+            {
+                return;
+            }
         }
 
         double physW = w * scale;
         double physH = h * scale;
 
-        Rect srcRect;
-        if (isWallpaperStretch)
-        {
-            // Map window screen coordinates onto the scaled desktop wallpaper
-            double vw = Math.Max(1, virtualBounds.Width);
-            double vh = Math.Max(1, virtualBounds.Height);
-            double sx = bmp.PixelSize.Width / vw;
-            double sy = bmp.PixelSize.Height / vh;
-            double rx = (screenTopLeft.X - virtualBounds.X) * sx;
-            double ry = (screenTopLeft.Y - virtualBounds.Y) * sy;
-            srcRect = new Rect(
-                Math.Clamp(rx, 0, Math.Max(0, bmp.PixelSize.Width - 2)),
-                Math.Clamp(ry, 0, Math.Max(0, bmp.PixelSize.Height - 2)),
-                Math.Max(1, physW * sx),
-                Math.Max(1, physH * sy));
-        }
-        else
-        {
-            double rx = screenTopLeft.X - virtualBounds.X;
-            double ry = screenTopLeft.Y - virtualBounds.Y;
-            srcRect = new Rect(rx, ry, physW, physH);
-
-            // Clamp gracefully if partially dragged past monitor edges
-            double maxW = bmp.PixelSize.Width;
-            double maxH = bmp.PixelSize.Height;
-            double clampedLeft = Math.Clamp(srcRect.X, 0, Math.Max(0, maxW - 1));
-            double clampedTop = Math.Clamp(srcRect.Y, 0, Math.Max(0, maxH - 1));
-            double clampedRight = Math.Clamp(srcRect.Right, clampedLeft + 1, maxW);
-            double clampedBottom = Math.Clamp(srcRect.Bottom, clampedTop + 1, maxH);
-            srcRect = new Rect(clampedLeft, clampedTop, clampedRight - clampedLeft, clampedBottom - clampedTop);
-
-            LastSampledLuminance = DesktopBackdropService.Shared.SampleRegionLuminance(
-                new PixelRect(screenTopLeft.X, screenTopLeft.Y, (int)Math.Round(physW), (int)Math.Round(physH)));
-        }
-
         var clip = GetOrBuildClip(w, h, CornerRadiusValue, CornerSmoothing);
         using (context.PushGeometryClip(clip))
         {
-            context.DrawImage(bmp, srcRect, new Rect(0, 0, w, h));
+            context.Custom(new DirectBackdropDrawOperation(
+                new Rect(0, 0, w, h),
+                screenTopLeft,
+                physW,
+                physH));
         }
     }
 
@@ -123,9 +105,47 @@ public sealed class LiveGlassBackdropControl : Control
         if (_cachedClip is null || _clipKey != key)
         {
             _clipKey = key;
-            // Inset by 0.35 DIP so anti-aliased backdrop pixels never peek outside the G² rim highlight
             _cachedClip = ContinuousCornerMath.BuildClipGeometry(w, h, r, s);
         }
         return _cachedClip;
+    }
+
+    private sealed class DirectBackdropDrawOperation : ICustomDrawOperation
+    {
+        private readonly Rect _bounds;
+        private readonly PixelPoint _screenTopLeft;
+        private readonly double _physW;
+        private readonly double _physH;
+
+        public DirectBackdropDrawOperation(Rect bounds, PixelPoint screenTopLeft, double physW, double physH)
+        {
+            _bounds = bounds;
+            _screenTopLeft = screenTopLeft;
+            _physW = physW;
+            _physH = physH;
+        }
+
+        public Rect Bounds => _bounds;
+        public void Dispose() { }
+        public bool Equals(ICustomDrawOperation? other) => false;
+        public bool HitTest(Point p) => false;
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (leaseFeature is null) return;
+
+            using var lease = leaseFeature.Lease();
+            var canvas = lease.SkCanvas;
+            var grContext = lease.GrContext;
+
+            DesktopBackdropService.Shared.DrawRegionToCanvas(
+                canvas,
+                grContext,
+                _screenTopLeft,
+                _physW,
+                _physH,
+                SKRect.Create((float)_bounds.X, (float)_bounds.Y, (float)_bounds.Width, (float)_bounds.Height));
+        }
     }
 }

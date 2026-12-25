@@ -35,8 +35,14 @@
                                   Background="Transparent">
             <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="20,16,20,16">
 
-                <!-- Header Bar (drag to move) -->
-                <Border Background="Transparent" Cursor="SizeAll" PointerPressed="OnHeaderPointerPressed" Margin="0,0,0,12">
+                <!-- Header Bar (VSync-locked direct drag to move) -->
+                <Border Background="Transparent"
+                        Cursor="SizeAll"
+                        PointerPressed="OnHeaderPointerPressed"
+                        PointerMoved="OnHeaderPointerMoved"
+                        PointerReleased="OnHeaderPointerReleased"
+                        PointerCaptureLost="OnHeaderPointerCaptureLost"
+                        Margin="0,0,0,12">
                     <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <Ellipse Width="10" Height="10" Fill="#38BDF8"/>

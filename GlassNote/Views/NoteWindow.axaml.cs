@@ -137,12 +137,22 @@ public partial class NoteWindow : Window
     private const double CollapsedPillHeight = 46.0;
     private const int MagneticSnapPx = 14;
 
-    // Custom frameless 8-way resize drag state
+    // Custom frameless 8-way resize drag state (VSync-coalesced)
     private string? _resizeDir;
-    private PixelPoint _resizeStartMousePx;
+    private Win32Interop.POINT _resizeStartCursorPx;
     private PixelPoint _resizeStartWinPos;
     private double _resizeStartW;
     private double _resizeStartH;
+    private bool _resizeFrameScheduled;
+
+    // Custom VSync-locked direct window drag state (eliminates Win32 modal BeginMoveDrag 30-50ms glass lag!)
+    private bool _isDragging;
+    private bool _dragFrameScheduled;
+    private IntPtr _cachedHwnd;
+    private Win32Interop.POINT _dragStartCursorPx;
+    private PixelPoint _dragStartWinPos;
+    private PixelPoint _lastDragAppliedPos;
+    private DateTime _lastContrastEvalUtc = DateTime.MinValue;
 
     private static readonly FontFamily UiFont = new("Microsoft YaHei UI, Segoe UI");
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Courier New");
@@ -161,7 +171,6 @@ public partial class NoteWindow : Window
     private readonly Dictionary<string, TextBox> _blockTextBoxes = new();
     private readonly Dictionary<string, Bitmap> _imageCache = new();
     private readonly DispatcherTimer _idleFadeTimer;
-    private readonly DispatcherTimer _contrastTimer;
     private readonly DispatcherTimer _snapSaveTimer;
 
     private NoteBlock? _focusedBlock;
@@ -183,7 +192,6 @@ public partial class NoteWindow : Window
         _note = new NoteDocument();
         _coordinator = AppCoordinator.Current!;
         _idleFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
-        _contrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _snapSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
     }
 
@@ -199,9 +207,6 @@ public partial class NoteWindow : Window
             _idleFadeTimer.Stop();
             UpdateChromeVisibility();
         };
-
-        _contrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-        _contrastTimer.Tick += (_, _) => EvaluateAdaptiveContrast(force: false);
 
         _snapSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
         _snapSaveTimer.Tick += (_, _) =>
@@ -246,24 +251,27 @@ public partial class NoteWindow : Window
     // =========================================================================
     private void OnWindowOpened(object? sender, EventArgs e)
     {
-        var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (hwnd != IntPtr.Zero)
+        _cachedHwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (_cachedHwnd != IntPtr.Zero)
         {
-            Win32Interop.ApplyStickyWindowStyle(hwnd);
-            Win32Interop.DisableDwmWindowFrame(hwnd);
-            Win32Interop.SetExcludeFromCapture(hwnd, !_coordinator.Storage.Database.Settings.AllowScreenCapture);
+            Win32Interop.ApplyStickyWindowStyle(_cachedHwnd);
+            Win32Interop.DisableDwmWindowFrame(_cachedHwnd);
+            Win32Interop.SetExcludeFromCapture(_cachedHwnd, !_coordinator.Storage.Database.Settings.AllowScreenCapture);
         }
 
-        _contrastTimer.Start();
+        UpdateTrackedBackdropBounds();
+        UpdateChromeVisibility();
         InvalidateGlassVisuals();
         EvaluateAdaptiveContrast(force: true);
     }
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        if (_isDragging) EndDirectDrag(null);
+        if (_resizeDir is not null) FinishResize(null);
         _idleFadeTimer.Stop();
-        _contrastTimer.Stop();
         _snapSaveTimer.Stop();
+        DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
         DesktopBackdropService.Shared.FrameUpdated -= OnBackdropFrameUpdated;
         SyncWindowGeometryToModel();
 
@@ -281,15 +289,42 @@ public partial class NoteWindow : Window
         EvaluateAdaptiveContrast(force: true);
     }
 
-    private void OnBackdropFrameUpdated()
+    private PixelRect GetPhysicalWindowBounds()
     {
-        if (!IsVisible) return;
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        int w = Math.Max(16, (int)Math.Round(Width * scale));
+        int h = Math.Max(16, (int)Math.Round(Height * scale));
+        return new PixelRect(Position.X, Position.Y, w, h);
+    }
+
+    private void UpdateTrackedBackdropBounds()
+    {
+        DesktopBackdropService.Shared.RegisterWindowBounds(GetHashCode(), GetPhysicalWindowBounds());
+    }
+
+    private void OnBackdropFrameUpdated(PixelRect dirtyScreenRect)
+    {
+        if (!IsVisible || _isDragging || _resizeDir is not null) return;
+        // Zero GPU redraws when screen animations happen outside this sticky note!
+        if (!GetPhysicalWindowBounds().Intersects(dirtyScreenRect)) return;
+
         InvalidateGlassVisuals();
+
+        // Event-driven adaptive contrast (0 idle timers!) throttled to 400ms
+        var now = DateTime.UtcNow;
+        if ((now - _lastContrastEvalUtc).TotalMilliseconds >= 400)
+        {
+            _lastContrastEvalUtc = now;
+            EvaluateAdaptiveContrast(force: false);
+        }
     }
 
     private void OnWindowMoved(object? sender, PixelPointEventArgs e)
     {
-        // Zero-lag 120Hz UV refraction update on every move pixel
+        // During VSync-locked direct drag or resize, our animation frame already updates the glass in lockstep!
+        if (_isDragging || _resizeDir is not null) return;
+
+        UpdateTrackedBackdropBounds();
         InvalidateGlassVisuals();
         if (!_isApplyingGeometry)
         {
@@ -301,6 +336,9 @@ public partial class NoteWindow : Window
     private void OnWindowResized(object? sender, SizeChangedEventArgs e)
     {
         UpdateDragHandleVisibility();
+        if (_resizeDir is not null) return;
+
+        UpdateTrackedBackdropBounds();
         InvalidateGlassVisuals();
         if (!_isApplyingGeometry && !_note.IsCollapsed)
         {
@@ -481,6 +519,8 @@ public partial class NoteWindow : Window
     {
         _isPointerInside = true;
         _idleFadeTimer.Stop();
+        // Silently ensure full-screen backdrop is fresh before user even starts dragging!
+        DesktopBackdropService.Shared.RequestFullScreenRefresh();
         UpdateChromeVisibility();
     }
 
@@ -501,11 +541,27 @@ public partial class NoteWindow : Window
     private void UpdateChromeVisibility()
     {
         bool show = _isPointerInside || PalettePopover.IsVisible || IsActive || _resizeDir is not null;
-        TopChromeBar.Opacity = show ? 1.0 : 0.0;
-        BottomToolbarPill.Opacity = show ? 1.0 : 0.0;
-        ResizeGripIndicator.Opacity = show ? 0.85 : 0.0;
-        TopChromeBar.IsHitTestVisible = show;
-        BottomToolbarPill.IsHitTestVisible = show;
+        if (show)
+        {
+            if (!BottomToolbarPill.IsVisible)
+            {
+                BottomToolbarPill.Opacity = 0.0;
+                BottomToolbarPill.IsVisible = true;
+            }
+            TopChromeBar.Opacity = 1.0;
+            BottomToolbarPill.Opacity = 1.0;
+            ResizeGripIndicator.Opacity = 0.85;
+            TopChromeBar.IsHitTestVisible = true;
+            BottomToolbarPill.IsHitTestVisible = true;
+        }
+        else
+        {
+            TopChromeBar.Opacity = 0.0;
+            BottomToolbarPill.Opacity = 0.0;
+            ResizeGripIndicator.Opacity = 0.0;
+            TopChromeBar.IsHitTestVisible = false;
+            BottomToolbarPill.IsHitTestVisible = false;
+        }
     }
 
     private void ApplyGeometryFromModel()
@@ -625,7 +681,7 @@ public partial class NoteWindow : Window
     }
 
     // =========================================================================
-    // Header Drag, Double-Click Collapse, and 8-Way Frameless Resize
+    // VSync-Locked Direct Drag, Double-Click Collapse, and 8-Way Frameless Resize
     // =========================================================================
     private void OnDragHeaderPointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -640,7 +696,7 @@ public partial class NoteWindow : Window
             return;
         }
         _lastHeaderClickUtc = now;
-        BeginMoveDrag(e);
+        BeginDirectDrag(sender as Control, e);
     }
 
     private void OnCollapsedPillPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -656,20 +712,127 @@ public partial class NoteWindow : Window
             return;
         }
         _lastHeaderClickUtc = now;
-        BeginMoveDrag(e);
+        BeginDirectDrag(sender as Control, e);
+    }
+
+    private void BeginDirectDrag(Control? captureTarget, PointerPressedEventArgs e)
+    {
+        if (_isDragging) return;
+        if (!Win32Interop.GetCursorPos(out _dragStartCursorPx))
+            return;
+
+        e.Handled = true;
+        _isDragging = true;
+        _cachedHwnd = _cachedHwnd != IntPtr.Zero ? _cachedHwnd : (TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+        _dragStartWinPos = Position;
+        _lastDragAppliedPos = Position;
+        _snapSaveTimer.Stop();
+
+        DesktopBackdropService.Shared.SetInteractiveDrag(true);
+        e.Pointer.Capture(captureTarget ?? this);
+        ScheduleDragFrame();
+    }
+
+    private void OnDragHeaderPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDragging) return;
+        e.Handled = true;
+        ScheduleDragFrame();
+    }
+
+    private void OnDragHeaderPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDragging) return;
+        e.Handled = true;
+        EndDirectDrag(e.Pointer);
+    }
+
+    private void OnDragHeaderPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_isDragging) return;
+        EndDirectDrag(null);
+    }
+
+    private void ScheduleDragFrame()
+    {
+        if (_dragFrameScheduled || !_isDragging) return;
+        _dragFrameScheduled = true;
+        RequestAnimationFrame(OnDragAnimationFrame);
+    }
+
+    private void OnDragAnimationFrame(TimeSpan _)
+    {
+        _dragFrameScheduled = false;
+        if (!_isDragging) return;
+
+        if (Win32Interop.GetCursorPos(out var cur))
+        {
+            int targetX = _dragStartWinPos.X + (cur.X - _dragStartCursorPx.X);
+            int targetY = _dragStartWinPos.Y + (cur.Y - _dragStartCursorPx.Y);
+            var targetPos = new PixelPoint(targetX, targetY);
+
+            if (targetPos != _lastDragAppliedPos)
+            {
+                _lastDragAppliedPos = targetPos;
+                double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+                int padPx = (int)Math.Round(OuterMargin * scale);
+                var origin = new PixelPoint(targetX + padPx, targetY + padPx);
+
+                if (_note.IsCollapsed)
+                    CollapsedBackdrop.OverrideScreenOrigin = origin;
+                else
+                    LiveBackdrop.OverrideScreenOrigin = origin;
+
+                // Move HWND & invalidate glass atomically on the exact same VSync frame!
+                if (_cachedHwnd != IntPtr.Zero)
+                    Win32Interop.MoveWindowFast(_cachedHwnd, targetX, targetY);
+                else
+                    Position = targetPos;
+
+                InvalidateGlassVisuals();
+            }
+        }
+
+        // Keep locked to display VSync while pointer button stays held
+        if (_isDragging)
+            ScheduleDragFrame();
+    }
+
+    private void EndDirectDrag(IPointer? pointer)
+    {
+        if (!_isDragging) return;
+        _isDragging = false;
+        _dragFrameScheduled = false;
+        pointer?.Capture(null);
+
+        LiveBackdrop.OverrideScreenOrigin = null;
+        CollapsedBackdrop.OverrideScreenOrigin = null;
+        DesktopBackdropService.Shared.SetInteractiveDrag(false);
+
+        _isApplyingGeometry = true;
+        try { Position = _lastDragAppliedPos; }
+        finally { _isApplyingGeometry = false; }
+
+        SnapToScreenEdgesIfClose();
+        UpdateTrackedBackdropBounds();
+        SyncWindowGeometryToModel();
+        _coordinator.Storage.ScheduleSave(notifyUi: false);
+        InvalidateGlassVisuals();
+        EvaluateAdaptiveContrast(force: false);
     }
 
     private void OnResizeEdgePressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         if (sender is not Control { Tag: string dir } edgeCtrl) return;
+        if (!Win32Interop.GetCursorPos(out _resizeStartCursorPx)) return;
 
         e.Handled = true;
         _resizeDir = dir;
-        _resizeStartMousePx = this.PointToScreen(e.GetPosition(this));
         _resizeStartWinPos = Position;
         _resizeStartW = Width;
         _resizeStartH = Height;
+        DesktopBackdropService.Shared.SetInteractiveDrag(true);
         e.Pointer.Capture(edgeCtrl);
         UpdateChromeVisibility();
     }
@@ -678,11 +841,22 @@ public partial class NoteWindow : Window
     {
         if (_resizeDir is null) return;
         e.Handled = true;
+        if (!_resizeFrameScheduled)
+        {
+            _resizeFrameScheduled = true;
+            RequestAnimationFrame(OnResizeAnimationFrame);
+        }
+    }
+
+    private void OnResizeAnimationFrame(TimeSpan _)
+    {
+        _resizeFrameScheduled = false;
+        if (_resizeDir is null) return;
+        if (!Win32Interop.GetCursorPos(out var curMousePx)) return;
 
         double scale = RenderScaling > 0 ? RenderScaling : 1.0;
-        var curMousePx = this.PointToScreen(e.GetPosition(this));
-        double dxDip = (curMousePx.X - _resizeStartMousePx.X) / scale;
-        double dyDip = (curMousePx.Y - _resizeStartMousePx.Y) / scale;
+        double dxDip = (curMousePx.X - _resizeStartCursorPx.X) / scale;
+        double dyDip = (curMousePx.Y - _resizeStartCursorPx.Y) / scale;
 
         double minWinW = MinNoteWidth + OuterMargin * 2;
         double maxWinW = MaxNoteWidth + OuterMargin * 2;
@@ -716,6 +890,9 @@ public partial class NoteWindow : Window
             newY = _resizeStartWinPos.Y - (int)Math.Round(actualDeltaH * scale);
         }
 
+        int padPx = (int)Math.Round(OuterMargin * scale);
+        LiveBackdrop.OverrideScreenOrigin = new PixelPoint(newX + padPx, newY + padPx);
+
         _isApplyingGeometry = true;
         try
         {
@@ -747,8 +924,12 @@ public partial class NoteWindow : Window
 
     private void FinishResize(IPointer? pointer)
     {
+        if (_resizeDir is null) return;
         _resizeDir = null;
+        _resizeFrameScheduled = false;
         pointer?.Capture(null);
+        LiveBackdrop.OverrideScreenOrigin = null;
+        DesktopBackdropService.Shared.SetInteractiveDrag(false);
         SyncWindowGeometryToModel();
         _coordinator.Storage.ScheduleSave(notifyUi: false);
         EvaluateAdaptiveContrast(force: false);

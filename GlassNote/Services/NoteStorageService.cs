@@ -11,12 +11,6 @@ namespace GlassNote.Services;
 
 public sealed class NoteStorageService : IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
-    };
-
     private readonly object _lock = new();
     private readonly Timer _saveTimer;
     private volatile bool _dirty;
@@ -57,8 +51,8 @@ public sealed class NoteStorageService : IDisposable
             {
                 try
                 {
-                    string json = File.ReadAllText(DatabasePath);
-                    var loaded = JsonSerializer.Deserialize<NotesDatabase>(json, JsonOptions);
+                    using var fs = File.OpenRead(DatabasePath);
+                    var loaded = JsonSerializer.Deserialize(fs, GlassNoteJsonContext.Default.NotesDatabase);
                     if (loaded is not null)
                     {
                         Database = loaded;
@@ -200,9 +194,11 @@ public sealed class NoteStorageService : IDisposable
             try
             {
                 Directory.CreateDirectory(DataDirectory);
-                string json = JsonSerializer.Serialize(Database, JsonOptions);
                 string tmpPath = DatabasePath + ".tmp";
-                File.WriteAllText(tmpPath, json);
+                using (var fs = File.Create(tmpPath))
+                {
+                    JsonSerializer.Serialize(fs, Database, GlassNoteJsonContext.Default.NotesDatabase);
+                }
                 File.Move(tmpPath, DatabasePath, overwrite: true);
                 _dirty = false;
             }

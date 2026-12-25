@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using GlassNote.Services;
 
 namespace GlassNote;
@@ -23,10 +24,19 @@ public sealed class App : Application
         {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+            if (Program.BenchStartup)
+            {
+                RunStartupBench(desktop);
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+
             _coordinator = new AppCoordinator(desktop);
-            SetupTrayIcon();
             _coordinator.StateChanged += RefreshTrayStates;
             _coordinator.Start(Program.StartInTray);
+
+            // Defer tray icon creation until right after the first glass note is visible on screen
+            Dispatcher.UIThread.Post(SetupTrayIcon, DispatcherPriority.Background);
 
             desktop.ShutdownRequested += (_, _) =>
             {
@@ -123,4 +133,42 @@ public sealed class App : Application
 
     private static string GetAutoStartMenuLabel(bool enabled) =>
         enabled ? "✓ 开机自动启动" : "  开机自动启动";
+
+    private static void RunStartupBench(IClassicDesktopStyleApplicationLifetime desktop)
+    {
+        var coord = new AppCoordinator(desktop);
+        DesktopBackdropService.Shared.Start(false);
+        var note = new Models.NoteDocument
+        {
+            Style = Models.GlassStyleKind.Dark,
+            Width = 340,
+            Height = 550,
+            X = 80,
+            Y = 80,
+            Blocks = { new Models.NoteBlock { Kind = Models.NoteBlockKind.Heading, Text = "Startup Bench", IsBold = true } }
+        };
+        LiquidGlassAvaloniaUI.LiquidGlassDiagnostics.Reset();
+        var win = new Views.NoteWindow(note, coord) { ShowActivated = false };
+        win.Show();
+        long shownMs = Program.BootStopwatch.ElapsedMilliseconds;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+        timer.Tick += (_, _) =>
+        {
+            var s = LiquidGlassAvaloniaUI.LiquidGlassDiagnostics.Snapshot;
+            if (s.GlassDraws > 0 || Program.BootStopwatch.ElapsedMilliseconds > 8000)
+            {
+                timer.Stop();
+                long firstDrawMs = Program.BootStopwatch.ElapsedMilliseconds;
+                double ramMb = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576.0;
+                string report = $"shownMs={shownMs} firstDrawMs={firstDrawMs} lastFrameMs={s.LastTotalRenderMs:F2} ramMb={ramMb:F1} backend={DesktopBackdropService.Shared.ActiveBackendName}";
+                string? outPath = Environment.GetEnvironmentVariable("GLASSNOTE_BENCH_OUT");
+                if (!string.IsNullOrEmpty(outPath))
+                    System.IO.File.WriteAllText(outPath, report);
+                win.Close();
+                DesktopBackdropService.Shared.Dispose();
+                desktop.Shutdown();
+            }
+        };
+        timer.Start();
+    }
 }

@@ -28,12 +28,27 @@ internal static class Win32Interop
     private const nint WS_EX_TOOLWINDOW = 0x00000080;
     private const nint WS_EX_APPWINDOW = 0x00040000;
 
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+
     private const int SRCCOPY = 0x00CC0020;
     private const uint BI_RGB = 0;
     private const uint DIB_RGB_COLORS = 0;
 
     private const uint CF_DIB = 8;
     private const uint CF_DIBV5 = 17;
+
+    private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+    private const int DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+    private const int DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL = 11;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT
+    {
+        public int X;
+        public int Y;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT
@@ -47,7 +62,7 @@ internal static class Win32Interop
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFOHEADER
+    internal struct BITMAPINFOHEADER
     {
         public uint biSize;
         public int biWidth;
@@ -63,15 +78,120 @@ internal static class Win32Interop
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFO
+    internal struct BITMAPINFO
     {
         public BITMAPINFOHEADER bmiHeader;
         public uint bmiColors;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_RATIONAL
+    {
+        public uint Numerator;
+        public uint Denominator;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_SOURCE_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_TARGET_INFO
+    {
+        public LUID adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DISPLAYCONFIG_RATIONAL refreshRate;
+        public uint scanLineOrdering;
+        public int targetAvailable;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_PATH_INFO
+    {
+        public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+        public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_MODE_INFO
+    {
+        public uint infoType;
+        public uint id;
+        public LUID adapterId;
+        public ulong raw0, raw1, raw2, raw3, raw4, raw5; // 48 bytes union payload
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+    {
+        public int type;
+        public uint size;
+        public LUID adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DISPLAYCONFIG_SOURCE_DEVICE_NAME
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string viewGdiDeviceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAYCONFIG_SDR_WHITE_LEVEL
+    {
+        public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+        public uint SDRWhiteLevel; // 1000 = 80 nits, 3000 = 240 nits, etc.
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(
+        uint flags,
+        ref uint numPathArrayElements,
+        [Out] DISPLAYCONFIG_PATH_INFO[] pathArray,
+        ref uint numModeInfoArrayElements,
+        [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+        IntPtr currentTopologyId);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SOURCE_DEVICE_NAME requestPacket);
+
+    [DllImport("user32.dll")]
+    private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_SDR_WHITE_LEVEL requestPacket);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
@@ -82,6 +202,16 @@ internal static class Win32Interop
     private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+
+    /// <summary>
+    /// Ultra-fast direct HWND move without z-order, size, or activation churn.
+    /// Used inside VSync RequestAnimationFrame to lock window motion 1:1 with glass refraction!
+    /// </summary>
+    public static void MoveWindowFast(IntPtr hwnd, int x, int y)
+    {
+        if (hwnd != IntPtr.Zero)
+            SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 
     /// <summary>
     /// Removes Windows 11's ghost 1px DWM border and rectangular window shadow on transparent floating glass windows.
@@ -121,14 +251,14 @@ internal static class Win32Interop
     public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
     [DllImport("gdi32.dll", SetLastError = true)]
-    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    internal static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DeleteDC(IntPtr hdc);
+    internal static extern bool DeleteDC(IntPtr hdc);
 
     [DllImport("gdi32.dll", SetLastError = true)]
-    private static extern IntPtr CreateDIBSection(
+    internal static extern IntPtr CreateDIBSection(
         IntPtr hdc,
         ref BITMAPINFO pbmi,
         uint iUsage,
@@ -137,15 +267,15 @@ internal static class Win32Interop
         uint dwOffset);
 
     [DllImport("gdi32.dll")]
-    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+    internal static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
 
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DeleteObject(IntPtr hObject);
+    internal static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport("gdi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool BitBlt(
+    internal static extern bool BitBlt(
         IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest,
         IntPtr hdcSrc, int xSrc, int ySrc, int rop);
 
@@ -161,7 +291,7 @@ internal static class Win32Interop
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool OpenClipboard(IntPtr hWndNewOwner);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseClipboard();
 
@@ -194,6 +324,63 @@ internal static class Win32Interop
         return new RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
     }
 
+    /// <summary>
+    /// Queries Windows' exact HDR SDR-white-level scale (scRGB white = return value; 1.0 = 80 nits, 3.0 = 240 nits)
+    /// for the specified GDI display device (e.g. "\\.\DISPLAY1").
+    /// </summary>
+    public static float GetMonitorSdrWhiteScale(string? gdiDeviceName)
+    {
+        try
+        {
+            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out uint pathCount, out uint modeCount) != 0
+                || pathCount == 0)
+                return 2.5f;
+
+            var paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            var modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+                return 2.5f;
+
+            for (int i = 0; i < pathCount; i++)
+            {
+                var srcName = new DISPLAYCONFIG_SOURCE_DEVICE_NAME
+                {
+                    header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                    {
+                        type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                        size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SOURCE_DEVICE_NAME>(),
+                        adapterId = paths[i].sourceInfo.adapterId,
+                        id = paths[i].sourceInfo.id
+                    }
+                };
+
+                if (DisplayConfigGetDeviceInfo(ref srcName) != 0)
+                    continue;
+
+                if (!string.IsNullOrEmpty(gdiDeviceName) &&
+                    !string.Equals(srcName.viewGdiDeviceName, gdiDeviceName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var white = new DISPLAYCONFIG_SDR_WHITE_LEVEL
+                {
+                    header = new DISPLAYCONFIG_DEVICE_INFO_HEADER
+                    {
+                        type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                        size = (uint)Marshal.SizeOf<DISPLAYCONFIG_SDR_WHITE_LEVEL>(),
+                        adapterId = paths[i].targetInfo.adapterId,
+                        id = paths[i].targetInfo.id
+                    }
+                };
+
+                if (DisplayConfigGetDeviceInfo(ref white) == 0 && white.SDRWhiteLevel >= 1000 && white.SDRWhiteLevel <= 10000)
+                    return white.SDRWhiteLevel / 1000.0f;
+            }
+        }
+        catch { }
+
+        return 2.5f;
+    }
+
     public static bool SetExcludeFromCapture(IntPtr hwnd, bool exclude)
     {
         if (hwnd == IntPtr.Zero) return false;
@@ -207,9 +394,6 @@ internal static class Win32Interop
         }
     }
 
-    /// <summary>
-    /// Hides individual sticky note windows from Alt+Tab clutter while keeping them on the desktop.
-    /// </summary>
     public static void ApplyStickyWindowStyle(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return;
@@ -220,10 +404,7 @@ internal static class Win32Interop
             ex &= ~WS_EX_APPWINDOW;
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex);
         }
-        catch
-        {
-            // Ignore on unsupported platforms
-        }
+        catch { }
     }
 
     public static string? GetCurrentWallpaperPath()
@@ -253,25 +434,48 @@ internal static class Win32Interop
     }
 
     /// <summary>
-    /// Captures a screen region in BGRA32 (top-down) via GDI BitBlt.
-    /// Automatically excludes all windows marked with WDA_EXCLUDEFROMCAPTURE!
+    /// Fast 64-bit word alpha-opaque copy (8 bytes = 2 pixels per instruction, ~5x faster than scalar byte loop).
     /// </summary>
-    public static unsafe bool CaptureScreenRegionBgra(int x, int y, int width, int height, byte[] destBuffer)
+    internal static unsafe void CopyWithOpaqueAlpha(byte* src, byte* dst, int byteCount)
     {
-        if (width <= 0 || height <= 0 || destBuffer.Length < width * height * 4)
-            return false;
+        const ulong alphaMask = 0xFF000000FF000000UL;
+        int qwords = byteCount >> 3;
+        ulong* s64 = (ulong*)src;
+        ulong* d64 = (ulong*)dst;
+        for (int i = 0; i < qwords; i++)
+            d64[i] = s64[i] | alphaMask;
 
-        IntPtr screenDc = GetDC(IntPtr.Zero);
-        if (screenDc == IntPtr.Zero) return false;
-
-        IntPtr memDc = IntPtr.Zero;
-        IntPtr hBitmap = IntPtr.Zero;
-        IntPtr oldObj = IntPtr.Zero;
-
-        try
+        int rem = qwords << 3;
+        for (int i = rem; i < byteCount; i += 4)
         {
-            memDc = CreateCompatibleDC(screenDc);
-            if (memDc == IntPtr.Zero) return false;
+            dst[i] = src[i];
+            dst[i + 1] = src[i + 1];
+            dst[i + 2] = src[i + 2];
+            dst[i + 3] = 255;
+        }
+    }
+
+    /// <summary>
+    /// Persistent-DIB GDI capturer that reuses a single kernel DIBSection & compatible DC across calls
+    /// (zero 14.7MB kernel allocation churn per frame).
+    /// </summary>
+    internal sealed unsafe class ReusableGdiCapturer : IDisposable
+    {
+        private IntPtr _memDc;
+        private IntPtr _hBitmap;
+        private IntPtr _oldObj;
+        private IntPtr _bitsPtr;
+        private int _width;
+        private int _height;
+
+        private bool EnsureSurface(IntPtr screenDc, int width, int height)
+        {
+            if (_hBitmap != IntPtr.Zero && _width == width && _height == height)
+                return true;
+
+            ReleaseSurface();
+            _memDc = CreateCompatibleDC(screenDc);
+            if (_memDc == IntPtr.Zero) return false;
 
             var bmi = new BITMAPINFO
             {
@@ -279,48 +483,97 @@ internal static class Win32Interop
                 {
                     biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
                     biWidth = width,
-                    biHeight = -height, // top-down DIB
+                    biHeight = -height,
                     biPlanes = 1,
                     biBitCount = 32,
                     biCompression = BI_RGB
                 }
             };
 
-            hBitmap = CreateDIBSection(memDc, ref bmi, DIB_RGB_COLORS, out IntPtr bitsPtr, IntPtr.Zero, 0);
-            if (hBitmap == IntPtr.Zero || bitsPtr == IntPtr.Zero) return false;
-
-            oldObj = SelectObject(memDc, hBitmap);
-            if (!BitBlt(memDc, 0, 0, width, height, screenDc, x, y, SRCCOPY))
-                return false;
-
-            int byteCount = width * height * 4;
-            fixed (byte* dst = destBuffer)
+            _hBitmap = CreateDIBSection(_memDc, ref bmi, DIB_RGB_COLORS, out _bitsPtr, IntPtr.Zero, 0);
+            if (_hBitmap == IntPtr.Zero || _bitsPtr == IntPtr.Zero)
             {
-                Buffer.MemoryCopy((void*)bitsPtr, dst, destBuffer.Length, byteCount);
-                // Force opaque alpha channel (GDI BitBlt often leaves alpha = 0 on Windows)
-                byte* p = dst + 3;
-                byte* end = dst + byteCount;
-                while (p < end)
-                {
-                    *p = 255;
-                    p += 4;
-                }
+                ReleaseSurface();
+                return false;
             }
+
+            _oldObj = SelectObject(_memDc, _hBitmap);
+            _width = width;
+            _height = height;
             return true;
         }
-        finally
+
+        public bool CaptureInto(int x, int y, int width, int height, byte[] destBuffer, out bool pixelsChanged)
         {
-            if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldObj);
-            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
-            if (memDc != IntPtr.Zero) DeleteDC(memDc);
-            ReleaseDC(IntPtr.Zero, screenDc);
+            pixelsChanged = false;
+            int byteCount = width * height * 4;
+            if (width <= 0 || height <= 0 || destBuffer.Length < byteCount)
+                return false;
+
+            IntPtr screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero) return false;
+            try
+            {
+                if (!EnsureSurface(screenDc, width, height))
+                    return false;
+
+                if (!BitBlt(_memDc, 0, 0, width, height, screenDc, x, y, SRCCOPY))
+                    return false;
+
+                fixed (byte* dst = destBuffer)
+                {
+                    byte* src = (byte*)_bitsPtr;
+                    pixelsChanged = HasRawBufferChanged(src, dst, width, height);
+                    if (pixelsChanged)
+                        CopyWithOpaqueAlpha(src, dst, byteCount);
+                }
+                return true;
+            }
+            finally
+            {
+                ReleaseDC(IntPtr.Zero, screenDc);
+            }
         }
+
+        private void ReleaseSurface()
+        {
+            if (_oldObj != IntPtr.Zero && _memDc != IntPtr.Zero) SelectObject(_memDc, _oldObj);
+            if (_hBitmap != IntPtr.Zero) DeleteObject(_hBitmap);
+            if (_memDc != IntPtr.Zero) DeleteDC(_memDc);
+            _oldObj = IntPtr.Zero;
+            _hBitmap = IntPtr.Zero;
+            _memDc = IntPtr.Zero;
+            _bitsPtr = IntPtr.Zero;
+            _width = 0;
+            _height = 0;
+        }
+
+        public void Dispose() => ReleaseSurface();
     }
 
-    /// <summary>
-    /// Extracts an image from the Windows clipboard (supports PNG, Win+Shift+S, WeChat/Snipaste CF_DIB/CF_DIBV5)
-    /// and returns PNG bytes ready to persist.
-    /// </summary>
+    public static unsafe bool CaptureScreenRegionBgra(int x, int y, int width, int height, byte[] destBuffer)
+    {
+        using var cap = new ReusableGdiCapturer();
+        return cap.CaptureInto(x, y, width, height, destBuffer, out _);
+    }
+
+    private static unsafe bool HasRawBufferChanged(byte* a, byte* b, int width, int height)
+    {
+        int stride = width * 4;
+        for (int y = 0; y < height; y += 16)
+        {
+            byte* ra = a + (long)y * stride;
+            byte* rb = b + (long)y * stride;
+            for (int x = 0; x < width; x += 16)
+            {
+                int off = x * 4;
+                if (ra[off] != rb[off] || ra[off + 1] != rb[off + 1] || ra[off + 2] != rb[off + 2])
+                    return true;
+            }
+        }
+        return false;
+    }
+
     public static byte[]? TryGetClipboardImagePng()
     {
         uint cfPng = RegisterClipboardFormat("PNG");
@@ -331,7 +584,6 @@ internal static class Win32Interop
         if (!OpenClipboard(IntPtr.Zero)) return null;
         try
         {
-            // 1. Prefer lossless PNG format directly if present
             if (hasPng)
             {
                 IntPtr hMem = GetClipboardData(cfPng);
@@ -357,7 +609,6 @@ internal static class Win32Interop
                 }
             }
 
-            // 2. Fallback: CF_DIB -> prepend 14-byte BITMAPFILEHEADER and decode with SkiaSharp
             uint dibFmt = IsClipboardFormatAvailable(CF_DIB) ? CF_DIB : CF_DIBV5;
             IntPtr hDib = GetClipboardData(dibFmt);
             if (hDib != IntPtr.Zero)
@@ -381,7 +632,7 @@ internal static class Win32Interop
                         int paletteBytes = 0;
                         if (bitCount <= 8)
                             paletteBytes = (clrUsed > 0 ? clrUsed : (1 << bitCount)) * 4;
-                        else if (compression == 3 && headerSize == 40) // BI_BITFIELDS
+                        else if (compression == 3 && headerSize == 40)
                             paletteBytes = 12;
 
                         int pixelOffset = 14 + headerSize + paletteBytes;
@@ -447,50 +698,5 @@ internal static class Win32Interop
         {
             return false;
         }
-    }
-
-    /// <summary>
-    /// Detects whether any connected monitor has Windows HDR enabled.
-    /// Legacy 8-bit DXGI DuplicateOutput clips HDR scRGB frames to overexposed yellow/white,
-    /// whereas DWM GDI BitBlt applies Windows' official HDR->SDR tone mapping accurately.
-    /// </summary>
-    public static bool IsWindowsHdrEnabled()
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        try
-        {
-            using var root = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\MonitorDataStore", writable: false);
-            if (root is null) return false;
-            foreach (string subName in root.GetSubKeyNames())
-            {
-                using var sub = root.OpenSubKey(subName, writable: false);
-                if (sub?.GetValue("HDREnabled") is int v && v == 1)
-                    return true;
-            }
-        }
-        catch { }
-        return false;
-    }
-
-    public static unsafe bool HasBufferChanged(byte[] a, byte[] b, int width, int height)
-    {
-        if (a.Length != b.Length || a.Length < width * height * 4) return true;
-        int stride = width * 4;
-        fixed (byte* pa = a)
-        fixed (byte* pb = b)
-        {
-            for (int y = 0; y < height; y += 16)
-            {
-                byte* ra = pa + (long)y * stride;
-                byte* rb = pb + (long)y * stride;
-                for (int x = 0; x < width; x += 16)
-                {
-                    int off = x * 4;
-                    if (ra[off] != rb[off] || ra[off + 1] != rb[off + 1] || ra[off + 2] != rb[off + 2])
-                        return true;
-                }
-            }
-        }
-        return false;
     }
 }

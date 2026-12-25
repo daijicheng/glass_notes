@@ -22,6 +22,14 @@ public partial class NotesDrawerWindow : Window
     private readonly AppCoordinator _coordinator;
     private bool _suppressCheckEvent;
 
+    // VSync-locked direct drag state
+    private bool _isDragging;
+    private bool _dragFrameScheduled;
+    private IntPtr _cachedHwnd;
+    private Win32Interop.POINT _dragStartCursorPx;
+    private PixelPoint _dragStartWinPos;
+    private PixelPoint _lastDragAppliedPos;
+
     private LiveGlassBackdropControl DrawerBackdrop = null!;
     private LiquidGlassSurface DrawerGlass = null!;
     private TextBlock BackendBadgeText = null!;
@@ -58,7 +66,7 @@ public partial class NotesDrawerWindow : Window
 
         _coordinator.Storage.DatabaseChanged += OnDatabaseChanged;
         _coordinator.StateChanged += OnDatabaseChanged;
-        DesktopBackdropService.Shared.FrameUpdated += InvalidateBackdrop;
+        DesktopBackdropService.Shared.FrameUpdated += OnBackdropFrameUpdated;
 
         PositionNearBottomRight();
         RefreshNotes();
@@ -66,9 +74,10 @@ public partial class NotesDrawerWindow : Window
 
     private void OnWindowOpened(object? sender, EventArgs e)
     {
-        var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (hwnd != IntPtr.Zero)
-            Win32Interop.DisableDwmWindowFrame(hwnd);
+        _cachedHwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (_cachedHwnd != IntPtr.Zero)
+            Win32Interop.DisableDwmWindowFrame(_cachedHwnd);
+        UpdateTrackedBackdropBounds();
         ApplyCaptureAffinity(!_coordinator.Storage.Database.Settings.AllowScreenCapture);
         RefreshNotes();
         InvalidateBackdrop();
@@ -76,9 +85,29 @@ public partial class NotesDrawerWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        if (_isDragging) EndDirectDrag(null);
+        DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
         _coordinator.Storage.DatabaseChanged -= OnDatabaseChanged;
         _coordinator.StateChanged -= OnDatabaseChanged;
-        DesktopBackdropService.Shared.FrameUpdated -= InvalidateBackdrop;
+        DesktopBackdropService.Shared.FrameUpdated -= OnBackdropFrameUpdated;
+    }
+
+    private PixelRect GetPhysicalWindowBounds()
+    {
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        return new PixelRect(Position.X, Position.Y, Math.Max(16, (int)Math.Round(Width * scale)), Math.Max(16, (int)Math.Round(Height * scale)));
+    }
+
+    private void UpdateTrackedBackdropBounds()
+    {
+        DesktopBackdropService.Shared.RegisterWindowBounds(GetHashCode(), GetPhysicalWindowBounds());
+    }
+
+    private void OnBackdropFrameUpdated(PixelRect dirtyScreenRect)
+    {
+        if (!IsVisible || _isDragging) return;
+        if (!GetPhysicalWindowBounds().Intersects(dirtyScreenRect)) return;
+        InvalidateBackdrop();
     }
 
     public void ApplyCaptureAffinity(bool excludeFromCapture)
@@ -270,8 +299,85 @@ public partial class NotesDrawerWindow : Window
 
     private void OnHeaderPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
-            BeginMoveDrag(e);
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.Source is Button) return;
+        if (!Win32Interop.GetCursorPos(out _dragStartCursorPx)) return;
+
+        e.Handled = true;
+        _isDragging = true;
+        _cachedHwnd = _cachedHwnd != IntPtr.Zero ? _cachedHwnd : (TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
+        _dragStartWinPos = Position;
+        _lastDragAppliedPos = Position;
+        DesktopBackdropService.Shared.SetInteractiveDrag(true);
+        e.Pointer.Capture(sender as Control ?? this);
+        ScheduleDragFrame();
+    }
+
+    private void OnHeaderPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isDragging) return;
+        e.Handled = true;
+        ScheduleDragFrame();
+    }
+
+    private void OnHeaderPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isDragging) return;
+        e.Handled = true;
+        EndDirectDrag(e.Pointer);
+    }
+
+    private void OnHeaderPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (!_isDragging) return;
+        EndDirectDrag(null);
+    }
+
+    private void ScheduleDragFrame()
+    {
+        if (_dragFrameScheduled || !_isDragging) return;
+        _dragFrameScheduled = true;
+        RequestAnimationFrame(OnDragAnimationFrame);
+    }
+
+    private void OnDragAnimationFrame(TimeSpan _)
+    {
+        _dragFrameScheduled = false;
+        if (!_isDragging) return;
+
+        if (Win32Interop.GetCursorPos(out var cur))
+        {
+            int tx = _dragStartWinPos.X + (cur.X - _dragStartCursorPx.X);
+            int ty = _dragStartWinPos.Y + (cur.Y - _dragStartCursorPx.Y);
+            var target = new PixelPoint(tx, ty);
+            if (target != _lastDragAppliedPos)
+            {
+                _lastDragAppliedPos = target;
+                double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+                int padPx = (int)Math.Round(8.0 * scale);
+                DrawerBackdrop.OverrideScreenOrigin = new PixelPoint(tx + padPx, ty + padPx);
+                if (_cachedHwnd != IntPtr.Zero)
+                    Win32Interop.MoveWindowFast(_cachedHwnd, tx, ty);
+                else
+                    Position = target;
+                InvalidateBackdrop();
+            }
+        }
+
+        if (_isDragging) ScheduleDragFrame();
+    }
+
+    private void EndDirectDrag(IPointer? pointer)
+    {
+        if (!_isDragging) return;
+        _isDragging = false;
+        _dragFrameScheduled = false;
+        pointer?.Capture(null);
+        DrawerBackdrop.OverrideScreenOrigin = null;
+        DesktopBackdropService.Shared.SetInteractiveDrag(false);
+        Position = _lastDragAppliedPos;
+        UpdateTrackedBackdropBounds();
+        InvalidateBackdrop();
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e) => RefreshNotes();
