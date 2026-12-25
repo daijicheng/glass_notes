@@ -1,62 +1,43 @@
 # GlassNote
 
-**Apple-grade Liquid Glass sticky notes for Windows** — built with .NET 8, Avalonia 12, SkiaSharp, and a custom GPU-accelerated Liquid Glass optical shader.
+一款基于 .NET 8 + Avalonia 12 + SkiaSharp 开发的 Windows 液态玻璃（Liquid Glass）桌面便签。
 
-> Windows 液态玻璃桌面便签：支持跨应用实时 HDR 光学折射、Apple G² 连续圆角、VSync 锁帧零延迟拖拽、Markdown 智能待办/贴图与 0.4 秒极速启动。
+## 功能特性
 
----
+- **跨应用实时液态玻璃折射**：通过 DXGI 1.5（兼容 SDR 与 Windows HDR）实时捕获桌面与其他应用画面，支持 Apple G² 连续圆角、实时光学折射与 5 套预设玻璃材质（极夜黑曜 / 奶油霜雾 / 暖琥珀 / 深海冰蓝 / 轻雾晶透）。
+- **截屏兼容模式**：默认隐藏于系统捕获避免递归重影；勾选「允许截屏软件拍到」后可锁帧保留折射效果，支持微信 / 系统截图 / OBS 直接截到便签。
+- **零延迟拖拽与窗口交互**：VSync 锁帧直拖、八向无边框自由缩放、14 px 屏幕边缘磁吸、双击顶部折叠为悬浮药丸、一键置顶、鼠标移开自动隐藏所有按钮保持桌面纯净。
+- **智能块编辑器**：支持行首 Markdown 快捷语法（`[] ` 待办、`- ` 列表、`# ` 标题、`` ``` `` 代码标签），支持加粗/斜体/下划线/删除线、直接 `Ctrl+V` 粘贴截图或拖入图片、点击图片灯箱放大预览。
+- **多便签管理与本地持久化**：托盘常驻、全部便签搜索管理抽屉、自动防抖保存至本地 JSON（支持同级 `GlassNoteData` 便携目录）与开机自启动。
 
-## Highlights / 核心特性
+## 快捷键
 
-- **True Cross-App Liquid Glass Refraction（全跨应用实时光学折射）**
-  - Uses `DXGI 1.5` (`IDXGIOutput5::DuplicateOutput1`) supporting both **SDR (BGRA8)** and **Windows HDR (FP16 scRGB)** via a 64 KB per-monitor `SDRWhiteLevel`-calibrated LUT — zero HDR yellow/white clipping, real-time refraction over CLion, browsers, videos, and desktop wallpapers.
-  - Paired with `WDA_EXCLUDEFROMCAPTURE` to prevent self-capture loops, plus a one-click **「允许截屏软件拍到」** frozen-frame screenshot compatibility mode for WeChat / Snipping Tool / OBS.
-- **Zero-Lag VSync-Locked Drag & 8-Way Resize（VSync 锁帧零延迟拖拽与八向缩放）**
-  - Custom pointer-captured direct drag synchronized to display VSync (`GetCursorPos` + `RequestAnimationFrame` + `SetWindowPos`) with VRAM-resident GPU texture slicing (`~0.2 ms/frame`) — eliminates Win32 modal move parallax lag.
-  - Golden-ratio portrait default (`340 × 550`), magnetic 14 px screen-edge snap, double-click header collapse to floating pill, and silent-idle auto-hiding chrome.
-- **Smart Block Editor（智能块编辑器）**
-  - Markdown-style triggers: `[] ` / `[ ] ` → Todo checkbox, `- ` → Bullet, `# ` → Heading, `` ``` `` → Monospace code tag.
-  - Rich formatting toolbar (`Ctrl+B` / `Ctrl+I` / `Ctrl+U` / `Ctrl+Shift+X` / `Ctrl+Shift+T`), `Ctrl+V` direct screenshot paste (PNG / `CF_DIB` / `CF_DIBV5`), drag-and-drop images with Liquid Glass lightbox viewer.
-  - Local atomic JSON persistence (`%LocalAppData%\GlassNote\notes.json`, or sibling `GlassNoteData\` for portable mode).
-- **Sub-Second Startup & Ultra-Low Footprint（亚秒级启动与极低开销）**
-  - **0.41 s** to window visible, **0.81 s** to first full Liquid Glass frame (Trimmed + ReadyToRun x64 4-file portable build, **58.8 MB** total, zero `%TEMP%` extraction).
-  - Event-driven DXGI dirty-rect capture with window-intersection culling: **0.0% CPU** on static desktop.
+- `Alt + N`：唤出全部便签 / 管理面板
+- `Alt + Shift + N`：快速新建便签
+- `Ctrl + B / I / U`：加粗 / 斜体 / 下划线
+- `Ctrl + Shift + X`：删除线
+- `Ctrl + Shift + T`：切换待办复选框
+- `Ctrl + V`：粘贴文字或剪贴板截图
+- 双击顶部栏：折叠 / 展开悬浮药丸
 
----
+## 运行与构建
 
-## Keyboard Shortcuts / 快捷键
+环境要求：Windows 10/11 (x64)、.NET 8.0 SDK
 
-| Shortcut | Action |
-|---|---|
-| `Alt + N` | Summon all sticky notes / drawer（唤出全部便签） |
-| `Alt + Shift + N` | Create a new Liquid Glass note（快速新建便签） |
-| `Ctrl + B / I / U` | Bold / Italic / Underline |
-| `Ctrl + Shift + X` | Strikethrough（删除线） |
-| `Ctrl + Shift + T` | Toggle Todo block（切换待办） |
-| `Ctrl + V` | Paste text or clipboard screenshot（粘贴文本或截图） |
-| Double-click header | Collapse / expand floating pill（折叠/展开悬浮药丸） |
-
----
-
-## Build & Package / 编译与打包
-
-### Prerequisites
-- Windows 10 / 11 (x64)
-- [.NET 8.0 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-
-### Run from source
 ```powershell
+# 直接运行
 dotnet run -c Release --project GlassNote/GlassNote.csproj
-```
 
-### Build the 4-file Portable Release (~58.8 MB, no runtime required)
-```powershell
+# 打包免运行时 4 文件便携版（输出到 release/GlassNote）
 .\publish.ps1
 ```
-Output is written to `release/GlassNote/` containing only 4 files (`GlassNote.exe`, `libSkiaSharp.dll`, `av_libglesv2.dll`, `libHarfBuzzSharp.dll`) — double-click `GlassNote.exe` directly on any Windows x64 PC.
 
----
+## TODO List
 
-## Credits & License
-
-- Liquid Glass optical rendering is built on a locally optimized version of [LiquidGlassAvaloniaUI](https://github.com/KaranocaVe/LiquidGlassAvaloniaUI) (see `libs/LiquidGlassAvaloniaUI/LICENSE`), enhanced with per-shader lazy compilation, O(1) analytical contour phase & bevel gradient, and zero-cost hidden surface skipping.
+- [ ] 后续使用 Visual Studio (MSVC) 开启 `.NET 8 NativeAOT` 编译，进一步减小体积并提升启动速度
+- [ ] 支持行内局部富文本（同一行内对选中词语单独加粗/高亮）
+- [ ] 补齐不影响透明圆角边缘的柔和外投影
+- [ ] 支持一键复制当前便签高清玻璃截图到剪贴板
+- [ ] 支持置顶鼠标穿透模式（Click-Through）
+- [ ] 优化多显示器异构 DPI / HDR 混用下的跨屏拖拽适配
+- [ ] 支持编辑撤销/重做（Undo / Redo）、便签归档与 Markdown 导出
