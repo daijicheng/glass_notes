@@ -1,0 +1,124 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="GlassNote.App"
+             RequestedThemeVariant="Dark">
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <SolidColorBrush x:Key="GlassScrollThumbBg" Color="#60FFFFFF"/>
+            <SolidColorBrush x:Key="GlassScrollThumbHoverBg" Color="#A8FFFFFF"/>
+            <SolidColorBrush x:Key="GlassScrollThumbDragBg" Color="#DCFFFFFF"/>
+            <SolidColorBrush x:Key="GlassScrollThumbBorder" Color="#44FFFFFF"/>
+        </ResourceDictionary>
+    </Application.Resources>
+
+    <Application.Styles>
+        <FluentTheme />
+
+        <!-- Seamless frameless Note Editor TextBox: zero box chrome, zero underline, pure typography -->
+        <Style Selector="TextBox.noteBlock">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Padding" Value="0,1"/>
+            <Setter Property="MinHeight" Value="22"/>
+            <Setter Property="AcceptsReturn" Value="False"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="SelectionBrush" Value="#550A84FF"/>
+            <Setter Property="CornerRadius" Value="0"/>
+        </Style>
+        <Style Selector="TextBox.noteBlock:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+        <Style Selector="TextBox.noteBlock:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+
+        <!-- Clean glass drawer search box -->
+        <Style Selector="TextBox.glassSearch">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Foreground" Value="#F8FAFC"/>
+            <Setter Property="CaretBrush" Value="#38BDF8"/>
+            <Setter Property="SelectionBrush" Value="#550A84FF"/>
+        </Style>
+        <Style Selector="TextBox.glassSearch:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+        <Style Selector="TextBox.glassSearch:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+
+        <!-- Unified Apple Liquid Glass Overlay ScrollBar -->
+        <Style Selector="ScrollBar:vertical">
+            <Setter Property="AllowAutoHide" Value="True"/>
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="MinWidth" Value="10"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Grid Background="Transparent">
+                        <Track x:Name="PART_Track"
+                               Minimum="{TemplateBinding Minimum}"
+                               Maximum="{TemplateBinding Maximum}"
+                               Value="{TemplateBinding Value, Mode=TwoWay}"
+                               ViewportSize="{TemplateBinding ViewportSize}"
+                               Orientation="Vertical"
+                               IsDirectionReversed="True">
+                            <Track.DecreaseButton>
+                                <RepeatButton Name="PART_PageUpButton" Background="Transparent" BorderThickness="0" Focusable="False" Opacity="0"/>
+                            </Track.DecreaseButton>
+                            <Track.IncreaseButton>
+                                <RepeatButton Name="PART_PageDownButton" Background="Transparent" BorderThickness="0" Focusable="False" Opacity="0"/>
+                            </Track.IncreaseButton>
+                            <Track.Thumb>
+                                <Thumb x:Name="PART_GlassThumb" MinHeight="34" Cursor="Hand">
+                                    <Thumb.Template>
+                                        <ControlTemplate>
+                                            <Border Background="Transparent" Padding="1.5,0">
+                                                <Border x:Name="PillVisual"
+                                                        Width="4"
+                                                        HorizontalAlignment="Right"
+                                                        CornerRadius="3.5"
+                                                        Background="{DynamicResource GlassScrollThumbBg}"
+                                                        BorderBrush="{DynamicResource GlassScrollThumbBorder}"
+                                                        BorderThickness="0.7">
+                                                    <Border.Transitions>
+                                                        <Transitions>
+                                                            <DoubleTransition Property="Width" Duration="0:0:0.15"/>
+                                                            <BrushTransition Property="Background" Duration="0:0:0.15"/>
+                                                        </Transitions>
+                                                    </Border.Transitions>
+                                                </Border>
+                                            </Border>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ScrollBar:vertical:pointerover /template/ Thumb#PART_GlassThumb /template/ Border#PillVisual">
+            <Setter Property="Width" Value="6.5"/>
+            <Setter Property="Background" Value="{DynamicResource GlassScrollThumbHoverBg}"/>
+        </Style>
+        <Style Selector="ScrollBar:vertical /template/ Thumb#PART_GlassThumb:pressed /template/ Border#PillVisual">
+            <Setter Property="Width" Value="7"/>
+            <Setter Property="Background" Value="{DynamicResource GlassScrollThumbDragBg}"/>
+        </Style>
+    </Application.Styles>
+</Application>

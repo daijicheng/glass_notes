@@ -1,0 +1,1461 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Markup.Xaml;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using GlassNote.Controls;
+using GlassNote.Models;
+using GlassNote.Services;
+using LiquidGlassAvaloniaUI;
+
+namespace GlassNote.Views;
+
+public partial class NoteWindow : Window
+{
+    private Grid ExpandedRoot = null!;
+    private LiveGlassBackdropControl LiveBackdrop = null!;
+    private LiquidGlassSurface GlassHost = null!;
+    private ScrollViewer ContentScroll = null!;
+    private StackPanel BlocksHost = null!;
+    private Grid TopChromeBar = null!;
+    private Button BtnNewNote = null!;
+    private Avalonia.Controls.Shapes.Path IconNewNote = null!;
+    private Button BtnDrawer = null!;
+    private Avalonia.Controls.Shapes.Path IconDrawer = null!;
+    private Border DragHandlePill = null!;
+    private Button BtnPin = null!;
+    private Avalonia.Controls.Shapes.Path IconPin = null!;
+    private Button BtnPalette = null!;
+    private Button BtnCollapse = null!;
+    private Avalonia.Controls.Shapes.Path IconCollapse = null!;
+    private Button BtnClose = null!;
+    private Avalonia.Controls.Shapes.Path IconClose = null!;
+    private LiquidGlassSurface PalettePopover = null!;
+    private StackPanel PaletteSwatchesHost = null!;
+    private LiquidGlassSurface BottomToolbarPill = null!;
+    private Button FmtBold = null!;
+    private TextBlock LblBold = null!;
+    private Button FmtItalic = null!;
+    private TextBlock LblItalic = null!;
+    private Button FmtUnderline = null!;
+    private TextBlock LblUnderline = null!;
+    private Button FmtStrike = null!;
+    private TextBlock LblStrike = null!;
+    private Border ToolbarDivider = null!;
+    private Button FmtTodo = null!;
+    private Avalonia.Controls.Shapes.Path IconFmtTodo = null!;
+    private Button FmtBullet = null!;
+    private Avalonia.Controls.Shapes.Path IconFmtBullet = null!;
+    private Button FmtHeading = null!;
+    private TextBlock LblHeading = null!;
+    private Button FmtCode = null!;
+    private Avalonia.Controls.Shapes.Path IconFmtCode = null!;
+    private Button FmtImage = null!;
+    private Avalonia.Controls.Shapes.Path IconFmtImage = null!;
+    private Grid CollapsedRoot = null!;
+    private LiveGlassBackdropControl CollapsedBackdrop = null!;
+    private LiquidGlassSurface CollapsedGlass = null!;
+    private Avalonia.Controls.Shapes.Path CollapsedPinIcon = null!;
+    private TextBlock CollapsedTitleText = null!;
+    private Border CollapsedBadge = null!;
+    private TextBlock CollapsedBadgeText = null!;
+    private Avalonia.Controls.Shapes.Path IconExpandPill = null!;
+
+    private void InitializeComponent()
+    {
+        AvaloniaXamlLoader.Load(this);
+        ExpandedRoot = this.FindControl<Grid>(nameof(ExpandedRoot))!;
+        LiveBackdrop = this.FindControl<LiveGlassBackdropControl>(nameof(LiveBackdrop))!;
+        GlassHost = this.FindControl<LiquidGlassSurface>(nameof(GlassHost))!;
+        ContentScroll = this.FindControl<ScrollViewer>(nameof(ContentScroll))!;
+        BlocksHost = this.FindControl<StackPanel>(nameof(BlocksHost))!;
+        TopChromeBar = this.FindControl<Grid>(nameof(TopChromeBar))!;
+        BtnNewNote = this.FindControl<Button>(nameof(BtnNewNote))!;
+        IconNewNote = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconNewNote))!;
+        BtnDrawer = this.FindControl<Button>(nameof(BtnDrawer))!;
+        IconDrawer = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconDrawer))!;
+        DragHandlePill = this.FindControl<Border>(nameof(DragHandlePill))!;
+        BtnPin = this.FindControl<Button>(nameof(BtnPin))!;
+        IconPin = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconPin))!;
+        BtnPalette = this.FindControl<Button>(nameof(BtnPalette))!;
+        BtnCollapse = this.FindControl<Button>(nameof(BtnCollapse))!;
+        IconCollapse = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconCollapse))!;
+        BtnClose = this.FindControl<Button>(nameof(BtnClose))!;
+        IconClose = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconClose))!;
+        PalettePopover = this.FindControl<LiquidGlassSurface>(nameof(PalettePopover))!;
+        PaletteSwatchesHost = this.FindControl<StackPanel>(nameof(PaletteSwatchesHost))!;
+        BottomToolbarPill = this.FindControl<LiquidGlassSurface>(nameof(BottomToolbarPill))!;
+        FmtBold = this.FindControl<Button>(nameof(FmtBold))!;
+        LblBold = this.FindControl<TextBlock>(nameof(LblBold))!;
+        FmtItalic = this.FindControl<Button>(nameof(FmtItalic))!;
+        LblItalic = this.FindControl<TextBlock>(nameof(LblItalic))!;
+        FmtUnderline = this.FindControl<Button>(nameof(FmtUnderline))!;
+        LblUnderline = this.FindControl<TextBlock>(nameof(LblUnderline))!;
+        FmtStrike = this.FindControl<Button>(nameof(FmtStrike))!;
+        LblStrike = this.FindControl<TextBlock>(nameof(LblStrike))!;
+        ToolbarDivider = this.FindControl<Border>(nameof(ToolbarDivider))!;
+        FmtTodo = this.FindControl<Button>(nameof(FmtTodo))!;
+        IconFmtTodo = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconFmtTodo))!;
+        FmtBullet = this.FindControl<Button>(nameof(FmtBullet))!;
+        IconFmtBullet = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconFmtBullet))!;
+        FmtHeading = this.FindControl<Button>(nameof(FmtHeading))!;
+        LblHeading = this.FindControl<TextBlock>(nameof(LblHeading))!;
+        FmtCode = this.FindControl<Button>(nameof(FmtCode))!;
+        IconFmtCode = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconFmtCode))!;
+        FmtImage = this.FindControl<Button>(nameof(FmtImage))!;
+        IconFmtImage = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconFmtImage))!;
+        CollapsedRoot = this.FindControl<Grid>(nameof(CollapsedRoot))!;
+        CollapsedBackdrop = this.FindControl<LiveGlassBackdropControl>(nameof(CollapsedBackdrop))!;
+        CollapsedGlass = this.FindControl<LiquidGlassSurface>(nameof(CollapsedGlass))!;
+        CollapsedPinIcon = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(CollapsedPinIcon))!;
+        CollapsedTitleText = this.FindControl<TextBlock>(nameof(CollapsedTitleText))!;
+        CollapsedBadge = this.FindControl<Border>(nameof(CollapsedBadge))!;
+        CollapsedBadgeText = this.FindControl<TextBlock>(nameof(CollapsedBadgeText))!;
+        IconExpandPill = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconExpandPill))!;
+    }
+    private const double OuterMargin = 14.0;
+    private const double CollapsedPillWidth = 304.0;
+    private const double CollapsedPillHeight = 46.0;
+    private const int MagneticSnapPx = 14;
+
+    private static readonly FontFamily UiFont = new("Microsoft YaHei UI, Segoe UI");
+    private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Courier New");
+
+    private static readonly GlassStyleKind[] AllStyles =
+    {
+        GlassStyleKind.Clear,
+        GlassStyleKind.Regular,
+        GlassStyleKind.Amber,
+        GlassStyleKind.Frosted,
+        GlassStyleKind.Dark
+    };
+
+    private readonly NoteDocument _note;
+    private readonly AppCoordinator _coordinator;
+    private readonly Dictionary<string, TextBox> _blockTextBoxes = new();
+    private readonly Dictionary<string, Bitmap> _imageCache = new();
+    private readonly DispatcherTimer _idleFadeTimer;
+    private readonly DispatcherTimer _contrastTimer;
+    private readonly DispatcherTimer _snapSaveTimer;
+
+    private NoteBlock? _focusedBlock;
+    private bool _isPointerInside;
+    private bool _useLightText;
+    private bool _isApplyingGeometry;
+    private bool _isRebuildingBlocks;
+    private DateTime _lastHeaderClickUtc = DateTime.MinValue;
+
+    // VSync inertial smooth wheel scrolling state
+    private double _wheelTargetOffsetY;
+    private bool _wheelAnimRunning;
+    private TimeSpan _lastWheelFrame;
+
+    public NoteWindow()
+    {
+        InitializeComponent();
+        _note = new NoteDocument();
+        _coordinator = AppCoordinator.Current!;
+        _idleFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+        _contrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        _snapSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+    }
+
+    public NoteWindow(NoteDocument note, AppCoordinator coordinator)
+    {
+        InitializeComponent();
+        _note = note;
+        _coordinator = coordinator;
+
+        _idleFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+        _idleFadeTimer.Tick += (_, _) =>
+        {
+            _idleFadeTimer.Stop();
+            UpdateChromeVisibility();
+        };
+
+        _contrastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        _contrastTimer.Tick += (_, _) => EvaluateAdaptiveContrast(force: false);
+
+        _snapSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+        _snapSaveTimer.Tick += (_, _) =>
+        {
+            _snapSaveTimer.Stop();
+            SnapToScreenEdgesIfClose();
+            SyncWindowGeometryToModel();
+            _coordinator.Storage.ScheduleSave(notifyUi: false);
+            EvaluateAdaptiveContrast(force: false);
+        };
+
+        BuildPaletteSwatches();
+        ApplyGeometryFromModel();
+        ApplyGlassPreset(forceRebuild: false);
+        ApplyPinState();
+        ApplyCollapseState(initial: true);
+
+        Opened += OnWindowOpened;
+        Closed += OnWindowClosed;
+        PositionChanged += OnWindowMoved;
+        SizeChanged += OnWindowResized;
+        PointerEntered += OnWindowPointerEntered;
+        PointerExited += OnWindowPointerExited;
+        Deactivated += OnWindowDeactivated;
+        Activated += (_, _) => UpdateChromeVisibility();
+
+        AddHandler(KeyDownEvent, OnGlobalPreviewKeyDown, RoutingStrategies.Tunnel);
+        ContentScroll.AddHandler(PointerWheelChangedEvent, OnSmoothScrollWheel, RoutingStrategies.Tunnel);
+        ContentScroll.PointerPressed += OnScrollBackgroundPressed;
+
+        ExpandedRoot.AddHandler(DragDrop.DropEvent, OnFilesDropped);
+        ExpandedRoot.AddHandler(DragDrop.DragOverEvent, OnFilesDragOver);
+
+        DesktopBackdropService.Shared.FrameUpdated += OnBackdropFrameUpdated;
+
+        RebuildBlocksVisualTree();
+        UpdateCollapsedSummary();
+    }
+
+    // =========================================================================
+    // Lifecycle, Real-Time Cross-App Refraction & Adaptive Contrast
+    // =========================================================================
+    private void OnWindowOpened(object? sender, EventArgs e)
+    {
+        var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (hwnd != IntPtr.Zero)
+        {
+            Win32Interop.ApplyStickyWindowStyle(hwnd);
+            Win32Interop.SetExcludeFromCapture(hwnd, !_coordinator.Storage.Database.Settings.AllowScreenCapture);
+        }
+
+        _contrastTimer.Start();
+        InvalidateGlassVisuals();
+        EvaluateAdaptiveContrast(force: true);
+    }
+
+    private void OnWindowClosed(object? sender, EventArgs e)
+    {
+        _idleFadeTimer.Stop();
+        _contrastTimer.Stop();
+        _snapSaveTimer.Stop();
+        DesktopBackdropService.Shared.FrameUpdated -= OnBackdropFrameUpdated;
+        SyncWindowGeometryToModel();
+
+        foreach (var bmp in _imageCache.Values)
+            bmp.Dispose();
+        _imageCache.Clear();
+    }
+
+    public void ApplyCaptureAffinity(bool excludeFromCapture)
+    {
+        var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (hwnd != IntPtr.Zero)
+            Win32Interop.SetExcludeFromCapture(hwnd, excludeFromCapture);
+        InvalidateGlassVisuals();
+        EvaluateAdaptiveContrast(force: true);
+    }
+
+    private void OnBackdropFrameUpdated()
+    {
+        if (!IsVisible) return;
+        InvalidateGlassVisuals();
+    }
+
+    private void OnWindowMoved(object? sender, PixelPointEventArgs e)
+    {
+        // Zero-lag 120Hz UV refraction update on every move pixel
+        InvalidateGlassVisuals();
+        if (!_isApplyingGeometry)
+        {
+            _snapSaveTimer.Stop();
+            _snapSaveTimer.Start();
+        }
+    }
+
+    private void OnWindowResized(object? sender, SizeChangedEventArgs e)
+    {
+        InvalidateGlassVisuals();
+        if (!_isApplyingGeometry && !_note.IsCollapsed)
+        {
+            _snapSaveTimer.Stop();
+            _snapSaveTimer.Start();
+        }
+    }
+
+    private void InvalidateGlassVisuals()
+    {
+        if (_note.IsCollapsed)
+        {
+            CollapsedBackdrop.InvalidateVisual();
+            CollapsedGlass.InvalidateVisual();
+        }
+        else
+        {
+            LiveBackdrop.InvalidateVisual();
+            GlassHost.InvalidateVisual();
+        }
+    }
+
+    private void EvaluateAdaptiveContrast(bool force)
+    {
+        double lum = SampleCurrentBackdropLuminance();
+
+        bool adaptive = _coordinator.Storage.Database.Settings.AdaptiveTextContrast;
+        bool desiredLight;
+        if (force || _note.Style == GlassStyleKind.Dark)
+        {
+            desiredLight = GlassStyleMetadata.ShouldUseLightText(_note.Style, lum, adaptive);
+        }
+        else
+        {
+            // Hysteresis +/- 0.05 prevents flicker when positioned on a bright/dark seam
+            double bias = _useLightText ? -0.05 : 0.05;
+            desiredLight = GlassStyleMetadata.ShouldUseLightText(_note.Style, lum + bias, adaptive);
+        }
+
+        if (force || desiredLight != _useLightText)
+        {
+            _useLightText = desiredLight;
+            ApplyAdaptivePaletteToUi();
+        }
+    }
+
+    private double SampleCurrentBackdropLuminance()
+    {
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        int pad = (int)Math.Round(OuterMargin * scale);
+        int w = Math.Max(16, (int)Math.Round((Width - OuterMargin * 2) * scale));
+        int h = Math.Max(16, (int)Math.Round((Height - OuterMargin * 2) * scale));
+        return DesktopBackdropService.Shared.SampleRegionLuminance(
+            new PixelRect(Position.X + pad, Position.Y + pad, w, h));
+    }
+
+    private void ApplyGlassPreset(bool forceRebuild)
+    {
+        var preset = GlassStyleMetadata.ToPreset(_note.Style);
+        var customTint = GlassStyleMetadata.GetCustomTint(_note.Style);
+
+        GlassHost.Preset = preset;
+        CollapsedGlass.Preset = preset;
+
+        if (customTint.HasValue)
+        {
+            GlassHost.Tint = customTint.Value;
+            CollapsedGlass.Tint = customTint.Value;
+        }
+        else
+        {
+            GlassHost.ClearValue(LiquidGlassControlBase.TintProperty);
+            CollapsedGlass.ClearValue(LiquidGlassControlBase.TintProperty);
+        }
+
+        BottomToolbarPill.Preset = _note.Style == GlassStyleKind.Dark
+            ? LiquidGlassPreset.Dark
+            : LiquidGlassPreset.Frosted;
+
+        UpdatePaletteSwatchSelection();
+        EvaluateAdaptiveContrast(force: true);
+        if (forceRebuild) RebuildBlocksVisualTree();
+        InvalidateGlassVisuals();
+    }
+
+    private void ApplyAdaptivePaletteToUi()
+    {
+        var iconStroke = _useLightText ? Brush("#E2E8F0") : Brush("#334155");
+        var topBtnBg = _useLightText ? Brush("#1DFFFFFF") : Brush("#2CFFFFFF");
+        var topBtnBorder = _useLightText ? Brush("#28FFFFFF") : Brush("#44FFFFFF");
+
+        foreach (var btn in new[] { BtnNewNote, BtnDrawer, BtnPalette, BtnCollapse, BtnClose })
+        {
+            btn.Background = topBtnBg;
+            btn.BorderBrush = topBtnBorder;
+            btn.BorderThickness = new Thickness(0.8);
+        }
+
+        IconNewNote.Stroke = iconStroke;
+        IconDrawer.Stroke = iconStroke;
+        IconCollapse.Stroke = iconStroke;
+        IconClose.Stroke = iconStroke;
+        IconExpandPill.Stroke = iconStroke;
+        DragHandlePill.Background = _useLightText ? Brush("#44FFFFFF") : Brush("#360F172A");
+
+        CollapsedTitleText.Foreground = _useLightText ? Brush("#F8FAFC") : Brush("#0F172A");
+        CollapsedPinIcon.Fill = _note.IsPinned
+            ? Brush("#38BDF8")
+            : (_useLightText ? Brush("#94A3B8") : Brush("#475569"));
+
+        BottomToolbarPill.Preset = _useLightText
+            ? LiquidGlassPreset.Dark
+            : LiquidGlassPreset.Frosted;
+
+        ApplyPinState();
+        UpdateToolbarButtonVisuals();
+
+        // Update all live block text boxes & icons in-place without rebuilding controls
+        foreach (var child in BlocksHost.Children)
+        {
+            if (child is Control c && c.Tag is NoteBlock blk)
+                ApplyBlockColors(c, blk);
+        }
+    }
+
+    private void ApplyPinState()
+    {
+        Topmost = _note.IsPinned;
+        if (_note.IsPinned)
+        {
+            BtnPin.Background = Brush("#380A84FF");
+            BtnPin.BorderBrush = Brush("#8838BDF8");
+            BtnPin.BorderThickness = new Thickness(1.0);
+            IconPin.Fill = Brush("#38BDF8");
+        }
+        else
+        {
+            BtnPin.Background = _useLightText ? Brush("#1DFFFFFF") : Brush("#2CFFFFFF");
+            BtnPin.BorderBrush = _useLightText ? Brush("#28FFFFFF") : Brush("#44FFFFFF");
+            BtnPin.BorderThickness = new Thickness(0.8);
+            IconPin.Fill = _useLightText ? Brush("#CBD5E1") : Brush("#334155");
+        }
+    }
+
+    // =========================================================================
+    // Silent Idle <-> Hover Chrome Fade + Window Geometry / Magnetic Snap
+    // =========================================================================
+    private void OnWindowPointerEntered(object? sender, PointerEventArgs e)
+    {
+        _isPointerInside = true;
+        _idleFadeTimer.Stop();
+        UpdateChromeVisibility();
+    }
+
+    private void OnWindowPointerExited(object? sender, PointerEventArgs e)
+    {
+        _isPointerInside = false;
+        _idleFadeTimer.Stop();
+        _idleFadeTimer.Start();
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        PalettePopover.IsVisible = false;
+        if (!_isPointerInside)
+            UpdateChromeVisibility();
+    }
+
+    private void UpdateChromeVisibility()
+    {
+        bool show = _isPointerInside || PalettePopover.IsVisible || IsActive;
+        TopChromeBar.Opacity = show ? 1.0 : 0.0;
+        BottomToolbarPill.Opacity = show ? 1.0 : 0.0;
+        TopChromeBar.IsHitTestVisible = show;
+        BottomToolbarPill.IsHitTestVisible = show;
+    }
+
+    private void ApplyGeometryFromModel()
+    {
+        _isApplyingGeometry = true;
+        try
+        {
+            if (_note.X != int.MinValue && _note.Y != int.MinValue)
+                Position = new PixelPoint(_note.X, _note.Y);
+
+            double w = Math.Clamp(_note.Width, 280, 1200);
+            double h = Math.Clamp(_note.Height, 220, 1100);
+            _note.Width = w;
+            _note.Height = h;
+
+            if (_note.IsCollapsed)
+            {
+                Width = CollapsedPillWidth + OuterMargin * 2;
+                Height = CollapsedPillHeight + OuterMargin * 2;
+            }
+            else
+            {
+                Width = w + OuterMargin * 2;
+                Height = h + OuterMargin * 2;
+            }
+        }
+        finally
+        {
+            _isApplyingGeometry = false;
+        }
+    }
+
+    public void SyncWindowGeometryToModel()
+    {
+        _note.X = Position.X;
+        _note.Y = Position.Y;
+        if (!_note.IsCollapsed)
+        {
+            _note.Width = Math.Max(280, Width - OuterMargin * 2);
+            _note.Height = Math.Max(220, Height - OuterMargin * 2);
+        }
+    }
+
+    private void SnapToScreenEdgesIfClose()
+    {
+        var v = Win32Interop.GetVirtualScreenRect();
+        double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+        int padPx = (int)Math.Round(OuterMargin * scale);
+        int winW = (int)Math.Round(Width * scale);
+        int winH = (int)Math.Round(Height * scale);
+
+        int x = Position.X;
+        int y = Position.Y;
+        int visibleLeft = x + padPx;
+        int visibleTop = y + padPx;
+        int visibleRight = x + winW - padPx;
+        int visibleBottom = y + winH - padPx;
+
+        bool snapped = false;
+        if (Math.Abs(visibleLeft - v.Left) <= MagneticSnapPx) { x = v.Left - padPx + 8; snapped = true; }
+        else if (Math.Abs(visibleRight - v.Right) <= MagneticSnapPx) { x = v.Right - winW + padPx - 8; snapped = true; }
+
+        if (Math.Abs(visibleTop - v.Top) <= MagneticSnapPx) { y = v.Top - padPx + 8; snapped = true; }
+        else if (Math.Abs(visibleBottom - v.Bottom) <= MagneticSnapPx) { y = v.Bottom - winH + padPx - 8; snapped = true; }
+
+        if (snapped)
+        {
+            _isApplyingGeometry = true;
+            Position = new PixelPoint(x, y);
+            _isApplyingGeometry = false;
+        }
+    }
+
+    private void ApplyCollapseState(bool initial)
+    {
+        _isApplyingGeometry = true;
+        try
+        {
+            if (_note.IsCollapsed)
+            {
+                if (!initial)
+                {
+                    _note.Width = Math.Max(280, Width - OuterMargin * 2);
+                    _note.Height = Math.Max(220, Height - OuterMargin * 2);
+                }
+                PalettePopover.IsVisible = false;
+                ExpandedRoot.IsVisible = false;
+                CollapsedRoot.IsVisible = true;
+                Width = CollapsedPillWidth + OuterMargin * 2;
+                Height = CollapsedPillHeight + OuterMargin * 2;
+                UpdateCollapsedSummary();
+            }
+            else
+            {
+                CollapsedRoot.IsVisible = false;
+                ExpandedRoot.IsVisible = true;
+                Width = Math.Max(280, _note.Width) + OuterMargin * 2;
+                Height = Math.Max(220, _note.Height) + OuterMargin * 2;
+            }
+        }
+        finally
+        {
+            _isApplyingGeometry = false;
+        }
+        InvalidateGlassVisuals();
+    }
+
+    private void UpdateCollapsedSummary()
+    {
+        CollapsedTitleText.Text = _note.DisplayTitle;
+        int pending = _note.PendingTodoCount;
+        CollapsedBadge.IsVisible = pending > 0;
+        if (pending > 0)
+            CollapsedBadgeText.Text = $"{pending} 待办";
+    }
+
+    // =========================================================================
+    // Header Drag, Double-Click Collapse, and 8-Way Frameless Resize
+    // =========================================================================
+    private void OnDragHeaderPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.Source is Button) return;
+
+        var now = DateTime.UtcNow;
+        if ((now - _lastHeaderClickUtc).TotalMilliseconds < 320)
+        {
+            _lastHeaderClickUtc = DateTime.MinValue;
+            ToggleCollapse();
+            return;
+        }
+        _lastHeaderClickUtc = now;
+        BeginMoveDrag(e);
+    }
+
+    private void OnCollapsedPillPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (e.Source is Button) return;
+
+        var now = DateTime.UtcNow;
+        if ((now - _lastHeaderClickUtc).TotalMilliseconds < 320)
+        {
+            _lastHeaderClickUtc = DateTime.MinValue;
+            ToggleCollapse();
+            return;
+        }
+        _lastHeaderClickUtc = now;
+        BeginMoveDrag(e);
+    }
+
+    private void OnResizeEdgePressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+        if (sender is not Control { Tag: string dir }) return;
+
+        WindowEdge edge = dir switch
+        {
+            "N" => WindowEdge.North,
+            "S" => WindowEdge.South,
+            "W" => WindowEdge.West,
+            "E" => WindowEdge.East,
+            "NW" => WindowEdge.NorthWest,
+            "NE" => WindowEdge.NorthEast,
+            "SW" => WindowEdge.SouthWest,
+            "SE" => WindowEdge.SouthEast,
+            _ => WindowEdge.SouthEast
+        };
+        BeginResizeDrag(edge, e);
+    }
+
+    // =========================================================================
+    // Top Chrome & Palette Actions
+    // =========================================================================
+    private void BuildPaletteSwatches()
+    {
+        PaletteSwatchesHost.Children.Clear();
+        foreach (var style in AllStyles)
+        {
+            var bead = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(2.5),
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Tag = style,
+                Child = new Ellipse { Fill = new SolidColorBrush(GlassStyleMetadata.GetSwatchColor(style)) }
+            };
+            ToolTip.SetTip(bead, GlassStyleMetadata.GetDisplayName(style));
+            bead.PointerPressed += (_, ev) =>
+            {
+                if (!ev.GetCurrentPoint(bead).Properties.IsLeftButtonPressed) return;
+                ev.Handled = true;
+                _note.Style = style;
+                _note.UpdatedAt = DateTime.Now;
+                ApplyGlassPreset(forceRebuild: false);
+                PalettePopover.IsVisible = false;
+                _coordinator.Storage.ScheduleSave();
+            };
+            PaletteSwatchesHost.Children.Add(bead);
+        }
+        UpdatePaletteSwatchSelection();
+    }
+
+    private void UpdatePaletteSwatchSelection()
+    {
+        foreach (var child in PaletteSwatchesHost.Children)
+        {
+            if (child is Border b && b.Tag is GlassStyleKind kind)
+            {
+                bool selected = kind == _note.Style;
+                b.BorderBrush = selected ? Brushes.White : Brush("#44FFFFFF");
+                b.BorderThickness = new Thickness(selected ? 2 : 1);
+            }
+        }
+    }
+
+    private void OnNewNoteClick(object? sender, RoutedEventArgs e) =>
+        _coordinator.CreateAndOpenNote(_note.Style, nearWindow: this);
+
+    private void OnOpenDrawerClick(object? sender, RoutedEventArgs e) =>
+        _coordinator.ShowNotesDrawer();
+
+    private void OnTogglePinClick(object? sender, RoutedEventArgs e)
+    {
+        _note.IsPinned = !_note.IsPinned;
+        ApplyPinState();
+        _coordinator.Storage.ScheduleSave();
+    }
+
+    private void OnTogglePaletteClick(object? sender, RoutedEventArgs e)
+    {
+        PalettePopover.IsVisible = !PalettePopover.IsVisible;
+        UpdateChromeVisibility();
+    }
+
+    private void OnToggleCollapseClick(object? sender, RoutedEventArgs e) => ToggleCollapse();
+
+    private void ToggleCollapse()
+    {
+        _note.IsCollapsed = !_note.IsCollapsed;
+        ApplyCollapseState(initial: false);
+        _coordinator.Storage.ScheduleSave(notifyUi: false);
+    }
+
+    private void OnCloseNoteClick(object? sender, RoutedEventArgs e) => Close();
+
+    // =========================================================================
+    // Smart Block Editor (Notion x Apple Notes Fluidity)
+    // =========================================================================
+    private void RebuildBlocksVisualTree(string? focusBlockId = null, int? focusCaret = null)
+    {
+        _isRebuildingBlocks = true;
+        try
+        {
+            if (_note.Blocks.Count == 0)
+                _note.Blocks.Add(new NoteBlock { Kind = NoteBlockKind.Paragraph });
+
+            BlocksHost.Children.Clear();
+            _blockTextBoxes.Clear();
+
+            for (int i = 0; i < _note.Blocks.Count; i++)
+            {
+                var block = _note.Blocks[i];
+                var row = block.Kind == NoteBlockKind.Image
+                    ? BuildImageBlockVisual(block)
+                    : BuildTextBlockVisual(block, isFirst: i == 0);
+                row.Tag = block;
+                BlocksHost.Children.Add(row);
+            }
+
+            if (_focusedBlock is null || !_note.Blocks.Contains(_focusedBlock))
+                _focusedBlock = _note.Blocks.FirstOrDefault(b => b.Kind != NoteBlockKind.Image);
+
+            UpdateToolbarButtonVisuals();
+            UpdateCollapsedSummary();
+        }
+        finally
+        {
+            _isRebuildingBlocks = false;
+        }
+
+        if (focusBlockId is not null && _blockTextBoxes.TryGetValue(focusBlockId, out var targetTb))
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                targetTb.Focus();
+                int len = targetTb.Text?.Length ?? 0;
+                targetTb.CaretIndex = focusCaret.HasValue ? Math.Clamp(focusCaret.Value, 0, len) : len;
+            }, DispatcherPriority.Input);
+        }
+    }
+
+    private Control BuildTextBlockVisual(NoteBlock block, bool isFirst)
+    {
+        var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("Auto,*") };
+
+        // Optional leading adornment (Checkbox / Bullet dot)
+        if (block.Kind == NoteBlockKind.Todo)
+        {
+            var checkBtn = new Border
+            {
+                Name = "TodoBox",
+                Width = 17,
+                Height = 17,
+                CornerRadius = new CornerRadius(8.5),
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 4, 9, 0),
+                Cursor = new Cursor(StandardCursorType.Hand)
+            };
+            checkBtn.PointerPressed += (_, ev) =>
+            {
+                if (!ev.GetCurrentPoint(checkBtn).Properties.IsLeftButtonPressed) return;
+                ev.Handled = true;
+                block.IsChecked = !block.IsChecked;
+                _note.UpdatedAt = DateTime.Now;
+                ApplyBlockColors(grid, block);
+                UpdateCollapsedSummary();
+                _coordinator.Storage.ScheduleSave();
+            };
+            grid.Children.Add(checkBtn);
+        }
+        else if (block.Kind == NoteBlockKind.Bullet)
+        {
+            var bullet = new Ellipse
+            {
+                Name = "BulletDot",
+                Width = 5.5,
+                Height = 5.5,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(5, 9, 10, 0)
+            };
+            grid.Children.Add(bullet);
+        }
+
+        var tb = new TextBox
+        {
+            Text = block.Text,
+            PlaceholderText = isFirst && block.Kind == NoteBlockKind.Heading ? "标题…" : (isFirst ? "随手记点什么…" : string.Empty)
+        };
+        tb.Classes.Add("noteBlock");
+
+        if (block.Kind == NoteBlockKind.Code)
+        {
+            var codeWrap = new Border
+            {
+                Name = "CodeWrap",
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(10, 5),
+                Margin = new Thickness(0, 2)
+            };
+            tb.FontFamily = MonoFont;
+            tb.FontSize = 12.5;
+            codeWrap.Child = tb;
+            Grid.SetColumn(codeWrap, 1);
+            grid.Children.Add(codeWrap);
+        }
+        else
+        {
+            tb.FontFamily = UiFont;
+            tb.FontSize = block.Kind == NoteBlockKind.Heading ? 16.5 : 13.8;
+            Grid.SetColumn(tb, 1);
+            grid.Children.Add(tb);
+        }
+
+        ApplyTextStyle(tb, block);
+        ApplyBlockColors(grid, block);
+
+        tb.GotFocus += (_, _) =>
+        {
+            _focusedBlock = block;
+            PalettePopover.IsVisible = false;
+            UpdateChromeVisibility();
+            UpdateToolbarButtonVisuals();
+        };
+
+        tb.TextChanged += (_, _) =>
+        {
+            if (_isRebuildingBlocks) return;
+            string txt = tb.Text ?? string.Empty;
+
+            // Instant Markdown auto-conversion shortcuts at line start
+            if (block.Kind == NoteBlockKind.Paragraph)
+            {
+                if (txt.StartsWith("[] ") || txt.StartsWith("[ ] "))
+                {
+                    block.Kind = NoteBlockKind.Todo;
+                    block.Text = txt.StartsWith("[] ") ? txt[3..] : txt[4..];
+                    _note.UpdatedAt = DateTime.Now;
+                    _coordinator.Storage.ScheduleSave();
+                    RebuildBlocksVisualTree(block.Id, 0);
+                    return;
+                }
+                if (txt.StartsWith("- ") || txt.StartsWith("* "))
+                {
+                    block.Kind = NoteBlockKind.Bullet;
+                    block.Text = txt[2..];
+                    _note.UpdatedAt = DateTime.Now;
+                    _coordinator.Storage.ScheduleSave();
+                    RebuildBlocksVisualTree(block.Id, 0);
+                    return;
+                }
+                if (txt.StartsWith("# "))
+                {
+                    block.Kind = NoteBlockKind.Heading;
+                    block.IsBold = true;
+                    block.Text = txt[2..];
+                    _note.UpdatedAt = DateTime.Now;
+                    _coordinator.Storage.ScheduleSave();
+                    RebuildBlocksVisualTree(block.Id, 0);
+                    return;
+                }
+                if (txt == "```")
+                {
+                    block.Kind = NoteBlockKind.Code;
+                    block.Text = string.Empty;
+                    _note.UpdatedAt = DateTime.Now;
+                    _coordinator.Storage.ScheduleSave();
+                    RebuildBlocksVisualTree(block.Id, 0);
+                    return;
+                }
+            }
+
+            block.Text = txt;
+            _note.UpdatedAt = DateTime.Now;
+            UpdateCollapsedSummary();
+            _coordinator.Storage.ScheduleSave();
+        };
+
+        tb.AddHandler(KeyDownEvent, (_, e) => HandleBlockKeyDown(block, tb, e), RoutingStrategies.Tunnel);
+
+        _blockTextBoxes[block.Id] = tb;
+        return grid;
+    }
+
+    private Control BuildImageBlockVisual(NoteBlock block)
+    {
+        var outer = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 4),
+            Background = Brush("#440B1120"),
+            BorderBrush = Brush("#33FFFFFF"),
+            BorderThickness = new Thickness(1)
+        };
+
+        var grid = new Grid();
+        Bitmap? bmp = GetOrLoadImage(block.ImageFileName);
+
+        if (bmp is not null)
+        {
+            var img = new Image
+            {
+                Source = bmp,
+                Stretch = Stretch.Uniform,
+                MaxHeight = 230,
+                Cursor = new Cursor(StandardCursorType.Hand)
+            };
+            img.PointerPressed += (_, ev) =>
+            {
+                if (ev.GetCurrentPoint(img).Properties.IsLeftButtonPressed)
+                {
+                    var viewer = new ImageLightboxWindow(bmp);
+                    viewer.Show();
+                }
+            };
+            grid.Children.Add(img);
+        }
+        else
+        {
+            grid.Children.Add(new TextBlock
+            {
+                Text = "图片文件已丢失",
+                FontFamily = UiFont,
+                FontSize = 12,
+                Foreground = Brush("#94A3B8"),
+                Margin = new Thickness(16),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+        }
+
+        var delBtn = new Button
+        {
+            Width = 24,
+            Height = 24,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            Background = Brush("#AA0F172A"),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(8),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Opacity = 0.0,
+            Content = new Viewbox
+            {
+                Width = 10,
+                Height = 10,
+                Child = new Avalonia.Controls.Shapes.Path
+                {
+                    Width = 24,
+                    Height = 24,
+                    Data = Avalonia.Media.Geometry.Parse("M6 6l12 12M18 6l-12 12"),
+                    Stroke = Brushes.White,
+                    StrokeThickness = 2.4,
+                    StrokeLineCap = PenLineCap.Round
+                }
+            }
+        };
+        delBtn.Click += (_, _) =>
+        {
+            _note.Blocks.Remove(block);
+            _note.UpdatedAt = DateTime.Now;
+            _coordinator.Storage.ScheduleSave();
+            RebuildBlocksVisualTree();
+        };
+
+        outer.PointerEntered += (_, _) => delBtn.Opacity = 1.0;
+        outer.PointerExited += (_, _) => delBtn.Opacity = 0.0;
+
+        grid.Children.Add(delBtn);
+        outer.Child = grid;
+        return outer;
+    }
+
+    private Bitmap? GetOrLoadImage(string? fileName)
+    {
+        if (string.IsNullOrEmpty(fileName)) return null;
+        if (_imageCache.TryGetValue(fileName, out var cached)) return cached;
+
+        string? fullPath = _coordinator.Storage.GetImageFullPath(fileName);
+        if (fullPath is null) return null;
+
+        try
+        {
+            using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var bmp = new Bitmap(fs);
+            _imageCache[fileName] = bmp;
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void ApplyTextStyle(TextBox tb, NoteBlock block)
+    {
+        tb.FontWeight = (block.IsBold || block.Kind == NoteBlockKind.Heading) ? FontWeight.Bold : FontWeight.Normal;
+        tb.FontStyle = block.IsItalic ? FontStyle.Italic : FontStyle.Normal;
+
+        // TextBox in Avalonia 12 doesn't expose TextDecorations directly; simulate completed/strike via Opacity + custom hint
+        if (block.IsChecked || block.IsStrikethrough)
+            tb.Opacity = 0.56;
+        else
+            tb.Opacity = 1.0;
+    }
+
+    private void ApplyBlockColors(Control rowControl, NoteBlock block)
+    {
+        if (rowControl is not Grid grid) return;
+
+        var primary = _useLightText ? Brush("#F8FAFC") : Brush("#0F172A");
+        var secondary = _useLightText ? Brush("#E2E8F0") : Brush("#1E293B");
+        var caret = _useLightText ? Brush("#38BDF8") : Brush("#0A84FF");
+
+        foreach (var child in grid.Children)
+        {
+            if (child is Border b && b.Name == "TodoBox")
+            {
+                if (block.IsChecked)
+                {
+                    b.Background = Brush("#0A84FF");
+                    b.BorderBrush = Brush("#0A84FF");
+                    b.BorderThickness = new Thickness(0);
+                    b.Child = new Viewbox
+                    {
+                        Width = 10,
+                        Height = 10,
+                        Child = new Avalonia.Controls.Shapes.Path
+                        {
+                            Width = 24,
+                            Height = 24,
+                            Data = Avalonia.Media.Geometry.Parse("M5 12.5l4.2 4.2L19 7"),
+                            Stroke = Brushes.White,
+                            StrokeThickness = 2.8,
+                            StrokeLineCap = PenLineCap.Round,
+                            StrokeJoin = PenLineJoin.Round
+                        }
+                    };
+                }
+                else
+                {
+                    b.Background = _useLightText ? Brush("#18FFFFFF") : Brush("#22FFFFFF");
+                    b.BorderBrush = _useLightText ? Brush("#88CBD5E1") : Brush("#88334155");
+                    b.BorderThickness = new Thickness(1.5);
+                    b.Child = null;
+                }
+            }
+            else if (child is Ellipse dot && dot.Name == "BulletDot")
+            {
+                dot.Fill = _useLightText ? Brush("#94A3B8") : Brush("#475569");
+            }
+            else if (child is Border codeWrap && codeWrap.Name == "CodeWrap")
+            {
+                codeWrap.Background = _useLightText ? Brush("#2438BDF8") : Brush("#1C0A84FF");
+                codeWrap.BorderBrush = _useLightText ? Brush("#4438BDF8") : Brush("#330A84FF");
+                codeWrap.BorderThickness = new Thickness(1);
+                if (codeWrap.Child is TextBox ctb)
+                {
+                    ctb.Foreground = _useLightText ? Brush("#7DD3FC") : Brush("#0369A1");
+                    ctb.CaretBrush = caret;
+                    ApplyTextStyle(ctb, block);
+                }
+            }
+            else if (child is TextBox tb)
+            {
+                tb.Foreground = block.Kind == NoteBlockKind.Heading ? primary : secondary;
+                tb.CaretBrush = caret;
+                ApplyTextStyle(tb, block);
+            }
+        }
+    }
+
+    private void HandleBlockKeyDown(NoteBlock block, TextBox tb, KeyEventArgs e)
+    {
+        int idx = _note.Blocks.IndexOf(block);
+        if (idx < 0) return;
+
+        // Smart Ctrl+V: paste screenshot image directly from clipboard if available!
+        if (e.Key == Key.V && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            byte[]? pngBytes = Win32Interop.TryGetClipboardImagePng();
+            if (pngBytes is not null)
+            {
+                e.Handled = true;
+                InsertImageBytesAfter(block, pngBytes);
+                return;
+            }
+        }
+
+        // Formatting shortcuts
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            if (e.Key == Key.B) { e.Handled = true; ToggleBold(); return; }
+            if (e.Key == Key.I) { e.Handled = true; ToggleItalic(); return; }
+            if (e.Key == Key.U) { e.Handled = true; ToggleUnderline(); return; }
+            if (e.Key == Key.X && e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { e.Handled = true; ToggleStrike(); return; }
+            if (e.Key == Key.T && e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { e.Handled = true; ToggleBlockKind(NoteBlockKind.Todo); return; }
+        }
+
+        // Enter: create new block seamlessly (Shift+Enter inserts soft newline inside block)
+        if (e.Key == Key.Enter && !e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        {
+            e.Handled = true;
+
+            // Empty Todo/Bullet/Heading/Code -> convert back to clean Paragraph
+            if (string.IsNullOrEmpty(block.Text) && block.Kind != NoteBlockKind.Paragraph)
+            {
+                block.Kind = NoteBlockKind.Paragraph;
+                block.IsBold = false;
+                _note.UpdatedAt = DateTime.Now;
+                _coordinator.Storage.ScheduleSave();
+                RebuildBlocksVisualTree(block.Id, 0);
+                return;
+            }
+
+            string text = tb.Text ?? string.Empty;
+            int caret = Math.Clamp(tb.CaretIndex, 0, text.Length);
+            string before = text[..caret];
+            string after = text[caret..];
+
+            block.Text = before;
+
+            var nextKind = block.Kind switch
+            {
+                NoteBlockKind.Todo => NoteBlockKind.Todo,
+                NoteBlockKind.Bullet => NoteBlockKind.Bullet,
+                _ => NoteBlockKind.Paragraph
+            };
+
+            var nextBlock = new NoteBlock { Kind = nextKind, Text = after };
+            _note.Blocks.Insert(idx + 1, nextBlock);
+            _note.UpdatedAt = DateTime.Now;
+            _coordinator.Storage.ScheduleSave();
+            RebuildBlocksVisualTree(nextBlock.Id, 0);
+            return;
+        }
+
+        // Backspace at index 0: demote special block or merge smoothly into previous text block
+        if (e.Key == Key.Back && tb.CaretIndex == 0 && tb.SelectionStart == tb.SelectionEnd)
+        {
+            if (block.Kind != NoteBlockKind.Paragraph)
+            {
+                e.Handled = true;
+                block.Kind = NoteBlockKind.Paragraph;
+                if (block.IsBold) block.IsBold = false;
+                _note.UpdatedAt = DateTime.Now;
+                _coordinator.Storage.ScheduleSave();
+                RebuildBlocksVisualTree(block.Id, 0);
+                return;
+            }
+
+            if (idx > 0)
+            {
+                e.Handled = true;
+                var prev = _note.Blocks[idx - 1];
+                if (prev.Kind == NoteBlockKind.Image)
+                {
+                    if (string.IsNullOrEmpty(block.Text))
+                        _note.Blocks.RemoveAt(idx);
+                    else
+                        _note.Blocks.RemoveAt(idx - 1);
+                    _note.UpdatedAt = DateTime.Now;
+                    _coordinator.Storage.ScheduleSave();
+                    RebuildBlocksVisualTree();
+                }
+                else
+                {
+                    int mergeCaret = prev.Text.Length;
+                    prev.Text += block.Text;
+                    _note.Blocks.RemoveAt(idx);
+                    _note.UpdatedAt = DateTime.Now;
+                    _coordinator.Storage.ScheduleSave();
+                    RebuildBlocksVisualTree(prev.Id, mergeCaret);
+                }
+                return;
+            }
+        }
+
+        // Arrow Up / Down cross-block navigation
+        if (e.Key == Key.Up && tb.CaretIndex == 0 && idx > 0)
+        {
+            for (int j = idx - 1; j >= 0; j--)
+            {
+                if (_blockTextBoxes.TryGetValue(_note.Blocks[j].Id, out var prevTb))
+                {
+                    e.Handled = true;
+                    prevTb.Focus();
+                    prevTb.CaretIndex = prevTb.Text?.Length ?? 0;
+                    break;
+                }
+            }
+        }
+        else if (e.Key == Key.Down && tb.CaretIndex >= (tb.Text?.Length ?? 0) && idx < _note.Blocks.Count - 1)
+        {
+            for (int j = idx + 1; j < _note.Blocks.Count; j++)
+            {
+                if (_blockTextBoxes.TryGetValue(_note.Blocks[j].Id, out var nextTb))
+                {
+                    e.Handled = true;
+                    nextTb.Focus();
+                    nextTb.CaretIndex = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void OnGlobalPreviewKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && PalettePopover.IsVisible)
+        {
+            PalettePopover.IsVisible = false;
+            e.Handled = true;
+        }
+    }
+
+    private void OnScrollBackgroundPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Source == ContentScroll || e.Source == BlocksHost)
+        {
+            var lastText = _note.Blocks.LastOrDefault(b => b.Kind != NoteBlockKind.Image);
+            if (lastText is null || _note.Blocks.Last().Kind == NoteBlockKind.Image)
+            {
+                var p = new NoteBlock { Kind = NoteBlockKind.Paragraph };
+                _note.Blocks.Add(p);
+                RebuildBlocksVisualTree(p.Id, 0);
+            }
+            else if (_blockTextBoxes.TryGetValue(lastText.Id, out var tb))
+            {
+                tb.Focus();
+                tb.CaretIndex = tb.Text?.Length ?? 0;
+            }
+        }
+    }
+
+    // =========================================================================
+    // Floating Liquid Glass Formatting Pill Actions
+    // =========================================================================
+    private NoteBlock EnsureFocusedTextBlock()
+    {
+        if (_focusedBlock is not null && _focusedBlock.Kind != NoteBlockKind.Image && _note.Blocks.Contains(_focusedBlock))
+            return _focusedBlock;
+        var first = _note.Blocks.FirstOrDefault(b => b.Kind != NoteBlockKind.Image);
+        if (first is null)
+        {
+            first = new NoteBlock { Kind = NoteBlockKind.Paragraph };
+            _note.Blocks.Add(first);
+            RebuildBlocksVisualTree(first.Id, 0);
+        }
+        _focusedBlock = first;
+        return first;
+    }
+
+    private void ToggleBold()
+    {
+        var b = EnsureFocusedTextBlock();
+        b.IsBold = !b.IsBold;
+        _note.UpdatedAt = DateTime.Now;
+        _coordinator.Storage.ScheduleSave();
+        RebuildBlocksVisualTree(b.Id);
+    }
+
+    private void ToggleItalic()
+    {
+        var b = EnsureFocusedTextBlock();
+        b.IsItalic = !b.IsItalic;
+        _note.UpdatedAt = DateTime.Now;
+        _coordinator.Storage.ScheduleSave();
+        RebuildBlocksVisualTree(b.Id);
+    }
+
+    private void ToggleUnderline()
+    {
+        var b = EnsureFocusedTextBlock();
+        b.IsUnderline = !b.IsUnderline;
+        _note.UpdatedAt = DateTime.Now;
+        _coordinator.Storage.ScheduleSave();
+        RebuildBlocksVisualTree(b.Id);
+    }
+
+    private void ToggleStrike()
+    {
+        var b = EnsureFocusedTextBlock();
+        b.IsStrikethrough = !b.IsStrikethrough;
+        _note.UpdatedAt = DateTime.Now;
+        _coordinator.Storage.ScheduleSave();
+        RebuildBlocksVisualTree(b.Id);
+    }
+
+    private void ToggleBlockKind(NoteBlockKind kind)
+    {
+        var b = EnsureFocusedTextBlock();
+        b.Kind = b.Kind == kind ? NoteBlockKind.Paragraph : kind;
+        if (b.Kind == NoteBlockKind.Heading) b.IsBold = true;
+        _note.UpdatedAt = DateTime.Now;
+        _coordinator.Storage.ScheduleSave();
+        RebuildBlocksVisualTree(b.Id);
+    }
+
+    private void UpdateToolbarButtonVisuals()
+    {
+        bool toolbarDark = _useLightText || _note.Style == GlassStyleKind.Dark;
+        var normalFg = toolbarDark ? Brush("#F1F5F9") : Brush("#1E293B");
+        var activeFg = toolbarDark ? Brush("#60A5FA") : Brush("#0A84FF");
+        var activeBg = toolbarDark ? Brush("#360A84FF") : Brush("#2A0A84FF");
+
+        ToolbarDivider.Background = toolbarDark ? Brush("#30FFFFFF") : Brush("#260F172A");
+
+        var b = _focusedBlock;
+        SetFmtBtnState(FmtBold, LblBold, b is not null && (b.IsBold || b.Kind == NoteBlockKind.Heading), activeBg, activeFg, normalFg);
+        SetFmtBtnState(FmtItalic, LblItalic, b?.IsItalic == true, activeBg, activeFg, normalFg);
+        SetFmtBtnState(FmtUnderline, LblUnderline, b?.IsUnderline == true, activeBg, activeFg, normalFg);
+        SetFmtBtnState(FmtStrike, LblStrike, b?.IsStrikethrough == true, activeBg, activeFg, normalFg);
+        SetFmtBtnState(FmtHeading, LblHeading, b?.Kind == NoteBlockKind.Heading, activeBg, activeFg, normalFg);
+
+        SetFmtIconState(FmtTodo, IconFmtTodo, b?.Kind == NoteBlockKind.Todo, activeBg, activeFg, normalFg);
+        SetFmtIconState(FmtBullet, IconFmtBullet, b?.Kind == NoteBlockKind.Bullet, activeBg, activeFg, normalFg);
+        SetFmtIconState(FmtCode, IconFmtCode, b?.Kind == NoteBlockKind.Code, activeBg, activeFg, normalFg);
+        SetFmtIconState(FmtImage, IconFmtImage, false, activeBg, activeFg, normalFg);
+    }
+
+    private static void SetFmtBtnState(Button btn, TextBlock lbl, bool active, IBrush activeBg, IBrush activeFg, IBrush normalFg)
+    {
+        btn.Background = active ? activeBg : Brushes.Transparent;
+        lbl.Foreground = active ? activeFg : normalFg;
+    }
+
+    private static void SetFmtIconState(Button btn, Avalonia.Controls.Shapes.Path icon, bool active, IBrush activeBg, IBrush activeFg, IBrush normalFg)
+    {
+        btn.Background = active ? activeBg : Brushes.Transparent;
+        icon.Stroke = active ? activeFg : normalFg;
+    }
+
+    private void OnFmtBoldClick(object? sender, RoutedEventArgs e) => ToggleBold();
+    private void OnFmtItalicClick(object? sender, RoutedEventArgs e) => ToggleItalic();
+    private void OnFmtUnderlineClick(object? sender, RoutedEventArgs e) => ToggleUnderline();
+    private void OnFmtStrikeClick(object? sender, RoutedEventArgs e) => ToggleStrike();
+    private void OnFmtTodoClick(object? sender, RoutedEventArgs e) => ToggleBlockKind(NoteBlockKind.Todo);
+    private void OnFmtBulletClick(object? sender, RoutedEventArgs e) => ToggleBlockKind(NoteBlockKind.Bullet);
+    private void OnFmtHeadingClick(object? sender, RoutedEventArgs e) => ToggleBlockKind(NoteBlockKind.Heading);
+    private void OnFmtCodeClick(object? sender, RoutedEventArgs e) => ToggleBlockKind(NoteBlockKind.Code);
+
+    private async void OnInsertImageClick(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "选择要插入便签的图片",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("图片文件") { Patterns = new[] { "*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp" } }
+            }
+        });
+        if (files.Count == 0) return;
+        string? localPath = files[0].TryGetLocalPath();
+        if (string.IsNullOrEmpty(localPath) || !File.Exists(localPath)) return;
+
+        try
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(localPath);
+            InsertImageBytesAfter(EnsureFocusedTextBlock(), bytes);
+        }
+        catch { }
+    }
+
+    private void InsertImageBytesAfter(NoteBlock anchor, byte[] imageBytes)
+    {
+        string fileName = _coordinator.Storage.SavePastedImage(imageBytes);
+        int idx = _note.Blocks.IndexOf(anchor);
+        var imgBlock = new NoteBlock { Kind = NoteBlockKind.Image, ImageFileName = fileName };
+        int insertAt = idx >= 0 ? idx + 1 : _note.Blocks.Count;
+        _note.Blocks.Insert(insertAt, imgBlock);
+
+        // Keep an editable trailing paragraph below the pasted image
+        if (insertAt == _note.Blocks.Count - 1)
+            _note.Blocks.Add(new NoteBlock { Kind = NoteBlockKind.Paragraph });
+
+        _note.UpdatedAt = DateTime.Now;
+        _coordinator.Storage.ScheduleSave();
+        RebuildBlocksVisualTree(_note.Blocks[Math.Min(insertAt + 1, _note.Blocks.Count - 1)].Id, 0);
+    }
+
+    private void OnFilesDragOver(object? sender, DragEventArgs e)
+    {
+        e.DragEffects = e.DataTransfer.Contains(DataFormat.File)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
+    }
+
+    private void OnFilesDropped(object? sender, DragEventArgs e)
+    {
+        var files = e.DataTransfer.TryGetFiles();
+        if (files is null) return;
+        foreach (var f in files)
+        {
+            string? path = f.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+            string ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
+            if (ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".bmp")
+            {
+                try { InsertImageBytesAfter(EnsureFocusedTextBlock(), File.ReadAllBytes(path)); } catch { }
+            }
+        }
+    }
+
+    // =========================================================================
+    // VSync Frame-Rate-Independent Smooth Inertial Mouse-Wheel Scrolling
+    // =========================================================================
+    private void OnSmoothScrollWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (Math.Abs(e.Delta.Y) < 0.001) return;
+        double maxScroll = Math.Max(0, ContentScroll.Extent.Height - ContentScroll.Viewport.Height);
+        if (maxScroll <= 0.5) return;
+
+        e.Handled = true;
+        if (!_wheelAnimRunning)
+            _wheelTargetOffsetY = ContentScroll.Offset.Y;
+
+        _wheelTargetOffsetY = Math.Clamp(_wheelTargetOffsetY - e.Delta.Y * 68.0, 0, maxScroll);
+        if (!_wheelAnimRunning)
+        {
+            _wheelAnimRunning = true;
+            _lastWheelFrame = TimeSpan.Zero;
+            RequestAnimationFrame(OnSmoothScrollFrame);
+        }
+    }
+
+    private void OnSmoothScrollFrame(TimeSpan frameTime)
+    {
+        if (!_wheelAnimRunning) return;
+        double dt = _lastWheelFrame == TimeSpan.Zero ? (1.0 / 60.0) : Math.Clamp((frameTime - _lastWheelFrame).TotalSeconds, 0.001, 0.05);
+        _lastWheelFrame = frameTime;
+
+        double cur = ContentScroll.Offset.Y;
+        double diff = _wheelTargetOffsetY - cur;
+        if (Math.Abs(diff) < 0.35)
+        {
+            ContentScroll.Offset = new Vector(ContentScroll.Offset.X, _wheelTargetOffsetY);
+            _wheelAnimRunning = false;
+            return;
+        }
+
+        double alpha = 1.0 - Math.Exp(-15.0 * dt);
+        ContentScroll.Offset = new Vector(ContentScroll.Offset.X, cur + diff * alpha);
+        RequestAnimationFrame(OnSmoothScrollFrame);
+    }
+
+    private static SolidColorBrush Brush(string hex) => new(Color.Parse(hex));
+}
