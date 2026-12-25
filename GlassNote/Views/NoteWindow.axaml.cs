@@ -873,17 +873,17 @@ public partial class NoteWindow : Window
     {
         var grid = new Grid { ColumnDefinitions = ColumnDefinitions.Parse("Auto,*") };
 
-        // Optional leading adornment (Checkbox / Bullet dot)
+        // Optional leading adornment (Checkbox / Bullet dot) aligned strictly to first-line optical center (y = 11.0 DIP)
         if (block.Kind == NoteBlockKind.Todo)
         {
             var checkBtn = new Border
             {
                 Name = "TodoBox",
-                Width = 17,
-                Height = 17,
-                CornerRadius = new CornerRadius(8.5),
+                Width = 16,
+                Height = 16,
+                CornerRadius = new CornerRadius(8),
                 VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 4, 9, 0),
+                Margin = new Thickness(0, 2.5, 9, 0),
                 Cursor = new Cursor(StandardCursorType.Hand)
             };
             checkBtn.PointerPressed += (_, ev) =>
@@ -903,10 +903,10 @@ public partial class NoteWindow : Window
             var bullet = new Ellipse
             {
                 Name = "BulletDot",
-                Width = 5.5,
-                Height = 5.5,
+                Width = 5,
+                Height = 5,
                 VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(5, 9, 10, 0)
+                Margin = new Thickness(5.5, 8.0, 10, 0)
             };
             grid.Children.Add(bullet);
         }
@@ -937,6 +937,7 @@ public partial class NoteWindow : Window
         {
             tb.FontFamily = UiFont;
             tb.FontSize = block.Kind == NoteBlockKind.Heading ? 16.5 : 13.8;
+            tb.LineHeight = block.Kind == NoteBlockKind.Heading ? 24.0 : 21.0;
             Grid.SetColumn(tb, 1);
             grid.Children.Add(tb);
         }
