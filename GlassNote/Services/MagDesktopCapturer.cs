@@ -131,6 +131,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
 
     // Active synchronous capture target
     private byte[]? _targetBuffer;
+    private object? _bufferWriteLock;
     private int _reqScreenX;
     private int _reqScreenY;
     private int _dstOffsetX;
@@ -271,7 +272,8 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         bool forceWrite,
         out bool pixelsChanged,
         bool baselineOnly = false,
-        bool useBaselineDiff = false)
+        bool useBaselineDiff = false,
+        object? bufferWriteLock = null)
     {
         pixelsChanged = false;
         if (!IsAvailable || targetBuffer.Length < virtualWidth * virtualHeight * 4)
@@ -295,6 +297,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         }
 
         _targetBuffer = targetBuffer;
+        _bufferWriteLock = bufferWriteLock;
         _reqScreenX = x0;
         _reqScreenY = y0;
         _dstOffsetX = x0 - virtualLeft;
@@ -317,6 +320,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         finally
         {
             _targetBuffer = null;
+            _bufferWriteLock = null;
         }
     }
 
@@ -424,15 +428,88 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
             return true;
         }
 
-        // Real underlying change detected: update both the shared backing buffer AND our 8-bit baseline!
-        fixed (byte* dstBase = dstBuf)
+        // Real underlying change detected: copy ONLY the 16x16 tiles that actually changed vs baseline!
+        // Acquire _bufferWriteLock ONLY around the sub-millisecond pixel blit (never across MagSetWindowSource!).
+        if (canCompareBaseline)
         {
-            for (int row = 0; row < copyH; row++)
+            const int tile = 16;
+            int baseStride = copyW * 4;
+            bool anyTileChanged = false;
+            var writeLock = _bufferWriteLock;
+            if (writeLock is not null) System.Threading.Monitor.Enter(writeLock);
+            try
             {
-                byte* sRow = srcBase + (long)row * srcStride;
-                byte* dRow = dstBase + (long)(_dstOffsetY + row) * dstStride + _dstOffsetX * 4;
-                Win32Interop.CopyWithOpaqueAlpha(sRow, dRow, rowBytes);
+                fixed (byte* dstBase = dstBuf)
+                fixed (byte* bPtr = _baselinePixels)
+                {
+                    for (int ty = 0; ty < copyH; ty += tile)
+                    {
+                        int th = Math.Min(tile, copyH - ty);
+                        for (int tx = 0; tx < copyW; tx += tile)
+                        {
+                            int tw = Math.Min(tile, copyW - tx);
+                            bool tileDirty = _forceWrite;
+                            if (!tileDirty)
+                            {
+                                for (int ry = 0; ry < th && !tileDirty; ry += 2)
+                                {
+                                    byte* sRow = srcBase + (long)(ty + ry) * srcStride + tx * 4;
+                                    byte* bRow = bPtr + (long)(ty + ry) * baseStride + tx * 4;
+                                    for (int rx = 0; rx < tw; rx += 2)
+                                    {
+                                        int off = rx * 4;
+                                        if (Math.Abs(sRow[off] - bRow[off]) > 1 ||
+                                            Math.Abs(sRow[off + 1] - bRow[off + 1]) > 1 ||
+                                            Math.Abs(sRow[off + 2] - bRow[off + 2]) > 1)
+                                        {
+                                            tileDirty = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!tileDirty) continue;
+                            anyTileChanged = true;
+                            int tileRowBytes = tw * 4;
+                            for (int ry = 0; ry < th; ry++)
+                            {
+                                byte* sRow = srcBase + (long)(ty + ry) * srcStride + tx * 4;
+                                byte* dRow = dstBase + (long)(_dstOffsetY + ty + ry) * dstStride + (_dstOffsetX + tx) * 4;
+                                byte* bRow = bPtr + (long)(ty + ry) * baseStride + tx * 4;
+                                Win32Interop.CopyWithOpaqueAlpha(sRow, dRow, tileRowBytes);
+                                Buffer.MemoryCopy(sRow, bRow, tileRowBytes, tileRowBytes);
+                            }
+                        }
+                    }
+                }
             }
+            finally
+            {
+                if (writeLock is not null) System.Threading.Monitor.Exit(writeLock);
+            }
+            _callbackPixelsChanged = anyTileChanged;
+            return true;
+        }
+
+        // Full region write when no matching baseline exists yet
+        var fullLock = _bufferWriteLock;
+        if (fullLock is not null) System.Threading.Monitor.Enter(fullLock);
+        try
+        {
+            fixed (byte* dstBase = dstBuf)
+            {
+                for (int row = 0; row < copyH; row++)
+                {
+                    byte* sRow = srcBase + (long)row * srcStride;
+                    byte* dRow = dstBase + (long)(_dstOffsetY + row) * dstStride + _dstOffsetX * 4;
+                    Win32Interop.CopyWithOpaqueAlpha(sRow, dRow, rowBytes);
+                }
+            }
+        }
+        finally
+        {
+            if (fullLock is not null) System.Threading.Monitor.Exit(fullLock);
         }
 
         if (_useBaselineDiff)

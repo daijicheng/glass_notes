@@ -887,8 +887,9 @@ public partial class NoteWindow : Window
         CollapsedBackdrop.OnBackdropRendered = null;
         LiveBackdrop.OverrideScreenOrigin = null;
         CollapsedBackdrop.OverrideScreenOrigin = null;
-        DesktopBackdropService.Shared.SetInteractiveDrag(false);
 
+        // Commit final window position & register updated bounds BEFORE releasing interactive drag freeze
+        // so background DXGI NEVER wakes up with stale old-position bounds!
         ApplyDraggedWindowPosition(_lastDragRequestedPos);
 
         _isApplyingGeometry = true;
@@ -897,10 +898,12 @@ public partial class NoteWindow : Window
 
         SnapToScreenEdgesIfClose();
         UpdateTrackedBackdropBounds();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
+        DesktopBackdropService.Shared.SetInteractiveDrag(false);
+
         SyncWindowGeometryToModel();
         _coordinator.Storage.ScheduleSave(notifyUi: false);
         InvalidateGlassVisuals();
-        DesktopBackdropService.Shared.NotifyNoteRepositioned();
         EvaluateAdaptiveContrast(force: false);
     }
 
@@ -1012,6 +1015,8 @@ public partial class NoteWindow : Window
         _resizeFrameScheduled = false;
         pointer?.Capture(null);
         LiveBackdrop.OverrideScreenOrigin = null;
+        UpdateTrackedBackdropBounds();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
         DesktopBackdropService.Shared.SetInteractiveDrag(false);
         SyncWindowGeometryToModel();
         _coordinator.Storage.ScheduleSave(notifyUi: false);

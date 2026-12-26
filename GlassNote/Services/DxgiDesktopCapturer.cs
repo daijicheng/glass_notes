@@ -332,6 +332,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         uint timeoutMs,
         bool forceFullFrame,
         PixelRect[] excludeScreenRects,
+        object? bufferWriteLock,
         out PixelRect dirtyScreenRect,
         out bool outsidePixelsWritten,
         out PixelRect outsideWrittenLocalRect,
@@ -450,9 +451,22 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     {
                         try
                         {
-                            bool wrote = isFp16
-                                ? BlitFp16HuePreservingOutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects)
-                                : BlitBgra8OutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects);
+                            bool wrote;
+                            if (bufferWriteLock is not null)
+                            {
+                                lock (bufferWriteLock)
+                                {
+                                    wrote = isFp16
+                                        ? BlitFp16HuePreservingOutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects)
+                                        : BlitBgra8OutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects);
+                                }
+                            }
+                            else
+                            {
+                                wrote = isFp16
+                                    ? BlitFp16HuePreservingOutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects)
+                                    : BlitBgra8OutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects);
+                            }
 
                             slot.HasCapturedOnce = true;
 

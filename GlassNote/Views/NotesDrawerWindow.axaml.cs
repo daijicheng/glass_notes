@@ -408,12 +408,14 @@ public partial class NotesDrawerWindow : Window
         pointer?.Capture(null);
         DrawerBackdrop.OnBackdropRendered = null;
         DrawerBackdrop.OverrideScreenOrigin = null;
-        DesktopBackdropService.Shared.SetInteractiveDrag(false);
+
         ApplyDraggedPosition(_lastDragRequestedPos);
         Position = _lastDragAppliedPos;
         UpdateTrackedBackdropBounds();
-        InvalidateBackdrop();
         DesktopBackdropService.Shared.NotifyNoteRepositioned();
+        DesktopBackdropService.Shared.SetInteractiveDrag(false);
+
+        InvalidateBackdrop();
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e) => RefreshNotes();
