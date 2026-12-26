@@ -192,6 +192,9 @@ internal static class Win32Interop
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -230,6 +233,7 @@ internal static class Win32Interop
 
     private const int DWMWA_NCRENDERING_POLICY = 2;
     private const int DWMNCRP_DISABLED = 1;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_CLOAKED = 14;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_DONOTROUND = 1;
@@ -427,6 +431,95 @@ internal static class Win32Interop
         }
         rect = default;
         return false;
+    }
+
+    /// <summary>
+    /// Returns DWMWA_EXTENDED_FRAME_BOUNDS — the exact visible frame rect excluding invisible Win11 resize borders,
+    /// matching Windows.Graphics.Capture's GraphicsCaptureItem.Size 1:1 (0.0px offset!).
+    /// </summary>
+    public static bool TryGetWindowExtendedFrameBounds(IntPtr hwnd, out Avalonia.PixelRect rect)
+    {
+        if (hwnd != IntPtr.Zero)
+        {
+            if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT rc, Marshal.SizeOf<RECT>()) == 0
+                && rc.Width > 0 && rc.Height > 0)
+            {
+                rect = new Avalonia.PixelRect(rc.Left, rc.Top, rc.Width, rc.Height);
+                return true;
+            }
+            return TryGetWindowPhysicalRect(hwnd, out rect);
+        }
+        rect = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Collects visible external top-level windows strictly BELOW <paramref name="noteHwnd"/> in Z-order
+    /// that intersect <paramref name="noteRect"/>, returned in BOTTOM-TO-TOP paint order for WGC FP16 compositing.
+    /// </summary>
+    public static System.Collections.Generic.List<(IntPtr Hwnd, Avalonia.PixelRect ExtBounds)> CollectBelowIntersectingWindows(
+        IntPtr noteHwnd,
+        Avalonia.PixelRect noteRect,
+        int maxWindows = 6)
+    {
+        var topToBottom = new System.Collections.Generic.List<(IntPtr Hwnd, Avalonia.PixelRect ExtBounds)>(maxWindows);
+        if (noteHwnd == IntPtr.Zero || noteRect.Width <= 0 || noteRect.Height <= 0)
+            return topToBottom;
+
+        uint currentPid = (uint)Environment.ProcessId;
+        bool passedNote = false;
+        var clsBuf = new StringBuilder(64);
+
+        EnumWindows((hwnd, _) =>
+        {
+            if (!passedNote)
+            {
+                if (hwnd == noteHwnd)
+                    passedNote = true;
+                return true;
+            }
+
+            if (topToBottom.Count >= maxWindows)
+                return false;
+
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd))
+                return true;
+
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == currentPid)
+                return true;
+
+            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                return true;
+
+            nint exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_LAYERED) != 0 &&
+                GetLayeredWindowAttributes(hwnd, out uint _, out byte alpha, out uint flags) &&
+                (flags & LWA_ALPHA) != 0 && alpha == 0)
+            {
+                return true;
+            }
+
+            clsBuf.Clear();
+            if (GetClassName(hwnd, clsBuf, clsBuf.Capacity) > 0)
+            {
+                string cls = clsBuf.ToString();
+                if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Windows.UI.Core.CoreWindow")
+                    return true;
+            }
+
+            if (!TryGetWindowExtendedFrameBounds(hwnd, out var extBounds))
+                return true;
+
+            if (extBounds.Intersects(noteRect))
+                topToBottom.Add((hwnd, extBounds));
+
+            return true;
+        }, IntPtr.Zero);
+
+        // Reverse to bottom-to-top paint order
+        topToBottom.Reverse();
+        return topToBottom;
     }
 
     public static void ApplyStickyWindowStyle(IntPtr hwnd)

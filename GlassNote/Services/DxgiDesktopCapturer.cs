@@ -161,6 +161,39 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
     public bool IsAvailable => _outputs.Count > 0;
     public bool HasHdrOutput { get; private set; }
 
+    /// <summary>
+    /// Exposes the primary D3D11 device, context, and calibrated FP16 LUTs so WgcWindowCapturer
+    /// shares the EXACT same GPU device and 100% identical hue-preserving tone-mapping pipeline!
+    /// </summary>
+    public bool TryGetPrimaryHdrPipeline(
+        out IntPtr device,
+        out IntPtr context,
+        out float[] normLinearLut,
+        out byte[] srgbFastLut,
+        out byte[] linearToSrgb4096Lut)
+    {
+        if (!_disposed && _outputs.Count > 0)
+        {
+            var primary = _outputs[0];
+            if (primary.Device != IntPtr.Zero && primary.Context != IntPtr.Zero &&
+                primary.Fp16ToNormLinearLut is not null && primary.Fp16ToSrgbFastLut is not null)
+            {
+                device = primary.Device;
+                context = primary.Context;
+                normLinearLut = primary.Fp16ToNormLinearLut;
+                srgbFastLut = primary.Fp16ToSrgbFastLut;
+                linearToSrgb4096Lut = LinearToSrgb4096Lut;
+                return true;
+            }
+        }
+        device = IntPtr.Zero;
+        context = IntPtr.Zero;
+        normLinearLut = Array.Empty<float>();
+        srgbFastLut = Array.Empty<byte>();
+        linearToSrgb4096Lut = LinearToSrgb4096Lut;
+        return false;
+    }
+
     public bool Initialize()
     {
         ReleaseOutputs();

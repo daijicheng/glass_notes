@@ -716,6 +716,7 @@ public sealed class DesktopBackdropService : IDisposable
         RefreshVirtualBounds();
 
         using var mag = new MagDesktopCapturer();
+        using var wgc = new WgcWindowCapturer();
         DxgiDesktopCapturer? dxgi = null;
         lock (_prewarmLock)
         {
@@ -736,8 +737,14 @@ public sealed class DesktopBackdropService : IDisposable
         bool magOk = false;
         try { magOk = mag.Initialize(480, 720); } catch { magOk = false; }
 
+        bool wgcOk = false;
+        if (dxgiOk && dxgi is not null && dxgi.TryGetPrimaryHdrPipeline(out IntPtr d3dDev, out IntPtr d3dCtx, out _, out _, out _))
+        {
+            try { wgcOk = wgc.AttachToDevice(d3dDev, d3dCtx); } catch { wgcOk = false; }
+        }
+
         ActiveBackendName = (dxgiOk && magOk)
-            ? "HDR+DWM 双引擎"
+            ? (wgcOk ? "HDR+WGC+DWM 引擎" : "HDR+DWM 双引擎")
             : (magOk ? "DWM 折射" : "兼容捕获");
 
         bool hasInitialDxgiSync = _initialFrameIsDxgiHdr && dxgiOk;
@@ -770,13 +777,19 @@ public sealed class DesktopBackdropService : IDisposable
                     Interlocked.Exchange(ref _forceFullScreenFlag, 1);
                     hasInitialDxgiSync = false;
                     mag.InvalidateAllBaselines();
+                    wgc.ReleaseDeviceResources();
+                    wgcOk = false;
                     if (dxgiOk && dxgi is not null)
                     {
                         dxgi.Dispose();
                         dxgi = new DxgiDesktopCapturer();
                         dxgiOk = dxgi.Initialize();
+                        if (dxgiOk && dxgi.TryGetPrimaryHdrPipeline(out IntPtr d3dDev2, out IntPtr d3dCtx2, out _, out _, out _))
+                        {
+                            try { wgcOk = wgc.AttachToDevice(d3dDev2, d3dCtx2); } catch { wgcOk = false; }
+                        }
                         ActiveBackendName = (dxgiOk && magOk)
-                            ? "HDR+DWM 双引擎"
+                            ? (wgcOk ? "HDR+WGC+DWM 引擎" : "HDR+DWM 双引擎")
                             : (magOk ? "DWM 折射" : "兼容捕获");
                     }
                 }
@@ -805,30 +818,11 @@ public sealed class DesktopBackdropService : IDisposable
                         SyncAllPerWindowBaselinesOnly(mag, buf, left, top, w, h);
                     }
 
-                    // 2) Explicit Z-order refresh (Topmost pin toggle) — still respects per-window 16x16 tile diff!
+                    // 2) Explicit Z-order refresh (clicking note to bring to front / toggling Topmost pin):
+                    //    Paint clean wallpaper base via Mag, then composite any below-note windows via WGC FP16 HDR!
                     if (Interlocked.Exchange(ref _forceNoteRegionRefreshFlag, 0) != 0)
                     {
-                        var entries = SnapshotTrackedEntries();
-                        if (entries.Count > 0)
-                        {
-                            mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                            foreach (var (hwnd, bounds) in entries)
-                            {
-                                if (mag.CaptureWindowRegion(
-                                    hwnd, bounds.X, bounds.Y, bounds.Width, bounds.Height,
-                                    buf, left, top, w, h,
-                                    forceWrite: false, out bool changed,
-                                    baselineOnly: false,
-                                    preserveExistingOnBaselineMiss: _hasInitialFrame,
-                                    bufferWriteLock: _frameLock) && changed)
-                                {
-                                    MarkDirtyAndNotify(
-                                        new PixelRect(bounds.X - left, bounds.Y - top, bounds.Width, bounds.Height),
-                                        fullFrame: false,
-                                        notifyUi: true);
-                                }
-                            }
-                        }
+                        RunForceNoteRegionRefresh(dxgi, mag, wgc, wgcOk, buf, left, top, w, h);
                     }
 
                     // 3) Primary hybrid tick:
@@ -853,15 +847,21 @@ public sealed class DesktopBackdropService : IDisposable
 
                     if (accessLost)
                     {
+                        wgc.ReleaseDeviceResources();
+                        wgcOk = false;
                         dxgi.Dispose();
                         dxgi = new DxgiDesktopCapturer();
                         Thread.Sleep(250);
                         dxgiOk = !token.IsCancellationRequested && dxgi.Initialize();
+                        if (dxgiOk && dxgi.TryGetPrimaryHdrPipeline(out IntPtr d3dDev3, out IntPtr d3dCtx3, out _, out _, out _))
+                        {
+                            try { wgcOk = wgc.AttachToDevice(d3dDev3, d3dCtx3); } catch { wgcOk = false; }
+                        }
                         hasInitialDxgiSync = false;
                         Interlocked.Exchange(ref _forceFullScreenFlag, 1);
                         mag.InvalidateAllBaselines();
                         ActiveBackendName = (dxgiOk && magOk)
-                            ? "HDR+DWM 双引擎"
+                            ? (wgcOk ? "HDR+WGC+DWM 引擎" : "HDR+DWM 双引擎")
                             : (magOk ? "DWM 折射" : "兼容捕获");
                         if (!dxgiOk) dxgiRetryCooldown = 60;
                     }
@@ -884,9 +884,16 @@ public sealed class DesktopBackdropService : IDisposable
                             MarkDirtyAndNotify(outsideLocalRect, fullFrame: forceFull, notifyUi: touchesHalo);
                         }
 
+                        // Atomically check explicit Z-order refresh FIRST (e.g. user just clicked an unpinned note
+                        // during DXGI's wait — handles click-to-front in the exact same tick without double work!)
+                        if (Interlocked.Exchange(ref _forceNoteRegionRefreshFlag, 0) != 0)
+                        {
+                            Interlocked.Exchange(ref _pendingMagBaselineFlag, 0);
+                            RunForceNoteRegionRefresh(dxgi, mag, wgc, wgcOk, buf, left, top, w, h);
+                        }
                         // Atomically check _pendingMagBaselineFlag AGAIN right before any Mag writeback
                         // so a drag/resize/open that finished during DXGI's 250ms wait NEVER triggers an 8-bit overwrite!
-                        if (Interlocked.Exchange(ref _pendingMagBaselineFlag, 0) != 0)
+                        else if (Interlocked.Exchange(ref _pendingMagBaselineFlag, 0) != 0)
                         {
                             SyncAllPerWindowBaselinesOnly(mag, buf, left, top, w, h);
                         }
@@ -908,7 +915,9 @@ public sealed class DesktopBackdropService : IDisposable
                                     excludeSynced = true;
                                 }
 
-                                // Capture ONLY this note's exact canonical GetWindowRect (ZERO 30px outer halo!)
+                                // Capture ONLY this note's exact canonical GetWindowRect (ZERO 30px outer halo!).
+                                // If Mag detects genuine underlying changes (e.g. Edge opened/minimized, window moved),
+                                // composite any below-note windows via WGC R16G16B16A16Float so HDR photos NEVER blow out!
                                 if (mag.CaptureWindowRegion(
                                     hwnd, bounds.X, bounds.Y, bounds.Width, bounds.Height,
                                     buf, left, top, w, h,
@@ -917,6 +926,7 @@ public sealed class DesktopBackdropService : IDisposable
                                     preserveExistingOnBaselineMiss: _hasInitialFrame,
                                     bufferWriteLock: _frameLock) && changed)
                                 {
+                                    CompositeBelowWindowsWgcHdr(dxgi, wgc, wgcOk, hwnd, bounds, buf, left, top, w, h);
                                     updated = true;
                                     notifyUi = true;
                                     var localRc = new PixelRect(bounds.X - left, bounds.Y - top, bounds.Width, bounds.Height);
@@ -937,6 +947,11 @@ public sealed class DesktopBackdropService : IDisposable
                                 if (elapsed < 45)
                                     Thread.Sleep((int)(45 - elapsed));
                             }
+                        }
+                        else if (!hasDirty)
+                        {
+                            // Desktop is idle -> prune any WGC sessions unused for >4s so VRAM stays tight!
+                            wgc.PruneIdleSessions(4000);
                         }
                     }
                 }
@@ -969,7 +984,11 @@ public sealed class DesktopBackdropService : IDisposable
                             {
                                 dxgiOk = true;
                                 hasInitialDxgiSync = false;
-                                ActiveBackendName = "HDR+DWM 双引擎";
+                                if (dxgi.TryGetPrimaryHdrPipeline(out IntPtr d3dDev4, out IntPtr d3dCtx4, out _, out _, out _))
+                                {
+                                    try { wgcOk = wgc.AttachToDevice(d3dDev4, d3dCtx4); } catch { wgcOk = false; }
+                                }
+                                ActiveBackendName = wgcOk ? "HDR+WGC+DWM 引擎" : "HDR+DWM 双引擎";
                             }
                         }
                         catch { }
@@ -993,9 +1012,90 @@ public sealed class DesktopBackdropService : IDisposable
         }
         finally
         {
+            wgc.ReleaseDeviceResources();
             dxgi?.Dispose();
             gdiFallback?.Dispose();
         }
+    }
+
+    private void RunForceNoteRegionRefresh(
+        DxgiDesktopCapturer dxgi,
+        MagDesktopCapturer mag,
+        WgcWindowCapturer wgc,
+        bool wgcOk,
+        byte[] buf,
+        int left,
+        int top,
+        int w,
+        int h)
+    {
+        var entries = SnapshotTrackedEntries();
+        if (entries.Count == 0) return;
+
+        mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+        foreach (var (hwnd, bounds) in entries)
+        {
+            bool magOkCap = mag.CaptureWindowRegion(
+                hwnd, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                buf, left, top, w, h,
+                forceWrite: true, out bool magChanged,
+                baselineOnly: false,
+                preserveExistingOnBaselineMiss: false,
+                bufferWriteLock: _frameLock);
+
+            bool wgcComposited = CompositeBelowWindowsWgcHdr(
+                dxgi, wgc, wgcOk, hwnd, bounds, buf, left, top, w, h);
+
+            if ((magOkCap && magChanged) || wgcComposited)
+            {
+                MarkDirtyAndNotify(
+                    new PixelRect(bounds.X - left, bounds.Y - top, bounds.Width, bounds.Height),
+                    fullFrame: false,
+                    notifyUi: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// On HDR displays, composites all visible external windows strictly BELOW <paramref name="noteHwnd"/>
+    /// in bottom-to-top Z-order using native 16-bit FP16 Windows.Graphics.Capture + DXGI's exact hue-preserving LUTs.
+    /// Completely eliminates 8-bit Mag cyan/white HDR overexposure after window switching, minimizing, or click-to-front!
+    /// </summary>
+    private bool CompositeBelowWindowsWgcHdr(
+        DxgiDesktopCapturer dxgi,
+        WgcWindowCapturer wgc,
+        bool wgcOk,
+        IntPtr noteHwnd,
+        PixelRect noteBounds,
+        byte[] buf,
+        int vLeft,
+        int vTop,
+        int vWidth,
+        int vHeight)
+    {
+        if (!wgcOk || !dxgi.HasHdrOutput)
+            return false;
+
+        if (!dxgi.TryGetPrimaryHdrPipeline(out _, out _, out float[] linLut, out byte[] srgbFast, out byte[] linToSrgb))
+            return false;
+
+        var belowWindows = Win32Interop.CollectBelowIntersectingWindows(noteHwnd, noteBounds);
+        if (belowWindows.Count == 0)
+            return false;
+
+        bool anyComposited = false;
+        for (int i = 0; i < belowWindows.Count; i++)
+        {
+            var (belowHwnd, extBounds) = belowWindows[i];
+            if (wgc.CompositeWindowSubRect(
+                belowHwnd, extBounds, noteBounds,
+                buf, vLeft, vTop, vWidth, vHeight,
+                _frameLock, linLut, srgbFast, linToSrgb))
+            {
+                anyComposited = true;
+            }
+        }
+        return anyComposited;
     }
 
     private void OnUiFrameReady()

@@ -249,7 +249,13 @@ public partial class NoteWindow : Window
         PointerEntered += OnWindowPointerEntered;
         PointerExited += OnWindowPointerExited;
         Deactivated += OnWindowDeactivated;
-        Activated += (_, _) => UpdateChromeVisibility();
+        Activated += (_, _) =>
+        {
+            UpdateChromeVisibility();
+            // When user clicks an unpinned note that was behind another app to bring it to front,
+            // refresh its backdrop immediately so the newly-underneath app refracts via WGC FP16 HDR!
+            DesktopBackdropService.Shared.RequestNoteRegionRefresh();
+        };
 
         AddHandler(KeyDownEvent, OnGlobalPreviewKeyDown, RoutingStrategies.Tunnel);
         ContentScroll.AddHandler(PointerWheelChangedEvent, OnSmoothScrollWheel, RoutingStrategies.Tunnel);
