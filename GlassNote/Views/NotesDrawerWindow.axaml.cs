@@ -65,8 +65,19 @@ public partial class NotesDrawerWindow : Window
 
         Opened += OnWindowOpened;
         Closed += OnWindowClosed;
-        PositionChanged += (_, _) => InvalidateBackdrop();
-        SizeChanged += (_, _) => InvalidateBackdrop();
+        PositionChanged += (_, _) =>
+        {
+            if (_isDragging) return;
+            UpdateTrackedBackdropBounds();
+            DesktopBackdropService.Shared.NotifyNoteRepositioned();
+            InvalidateBackdrop();
+        };
+        SizeChanged += (_, _) =>
+        {
+            UpdateTrackedBackdropBounds();
+            DesktopBackdropService.Shared.NotifyNoteRepositioned();
+            InvalidateBackdrop();
+        };
 
         _coordinator.Storage.DatabaseChanged += OnDatabaseChanged;
         _coordinator.StateChanged += OnDatabaseChanged;
@@ -80,11 +91,10 @@ public partial class NotesDrawerWindow : Window
     {
         _cachedHwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (_cachedHwnd != IntPtr.Zero)
-        {
             Win32Interop.DisableDwmWindowFrame(_cachedHwnd);
-            DesktopBackdropService.Shared.RegisterExcludedWindow(_cachedHwnd);
-        }
         UpdateTrackedBackdropBounds();
+        if (_cachedHwnd != IntPtr.Zero)
+            DesktopBackdropService.Shared.RegisterExcludedWindow(_cachedHwnd);
         RefreshNotes();
         InvalidateBackdrop();
     }
@@ -102,6 +112,9 @@ public partial class NotesDrawerWindow : Window
 
     private PixelRect GetPhysicalWindowBounds()
     {
+        if (_cachedHwnd != IntPtr.Zero && Win32Interop.TryGetWindowPhysicalRect(_cachedHwnd, out var winRect))
+            return winRect;
+
         double scale = RenderScaling > 0 ? RenderScaling : 1.0;
         return new PixelRect(Position.X, Position.Y, Math.Max(16, (int)Math.Round(Width * scale)), Math.Max(16, (int)Math.Round(Height * scale)));
     }
@@ -121,9 +134,12 @@ public partial class NotesDrawerWindow : Window
     private void PositionNearBottomRight()
     {
         var screen = Win32Interop.GetVirtualScreenRect();
+        double scale = RenderScaling > 0 ? RenderScaling : 1.25;
+        int physW = (int)Math.Round(Width * scale);
+        int physH = (int)Math.Round(Height * scale);
         Position = new PixelPoint(
-            Math.Max(screen.Left + 40, screen.Right - (int)Width - 24),
-            Math.Max(screen.Top + 40, screen.Bottom - (int)Height - 64));
+            Math.Max(screen.Left + 40, screen.Right - physW - 24),
+            Math.Max(screen.Top + 40, screen.Bottom - physH - 64));
     }
 
     private void InvalidateBackdrop()

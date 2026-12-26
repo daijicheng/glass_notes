@@ -83,12 +83,13 @@ public sealed class AppCoordinator : IDisposable
         note.IsOpen = true;
         note.IsDeleted = false;
 
-        // Smart default cascading position for brand-new notes
+        // Smart default cascading position for brand-new notes (account for DPI scaling so it never overhangs right edge)
         if (note.X == int.MinValue || note.Y == int.MinValue)
         {
             var screen = Win32Interop.GetVirtualScreenRect();
+            int estPhysW = (int)Math.Round((note.Width + 16) * 1.25);
             int offset = (_openWindows.Count % 6) * 34;
-            note.X = Math.Max(screen.Left + 60, screen.Right - (int)note.Width - 110 - offset);
+            note.X = Math.Max(screen.Left + 60, screen.Right - estPhysW - 80 - offset);
             note.Y = screen.Top + 90 + offset;
         }
 

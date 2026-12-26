@@ -218,6 +218,14 @@ internal static class Win32Interop
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint pcrKey, out byte pbAlpha, out uint pdwFlags);
+
+    private const uint LWA_ALPHA = 0x02;
+    private const nint WS_EX_LAYERED = 0x00080000;
+    private const nint WS_EX_TRANSPARENT = 0x00000020;
+
+    [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     private const int DWMWA_NCRENDERING_POLICY = 2;
@@ -406,6 +414,21 @@ internal static class Win32Interop
         return 2.5f;
     }
 
+    /// <summary>
+    /// Returns the exact Win32 physical screen rect of a top-level HWND (canonical source of truth
+    /// at fractional DPI scales like 125%/150%/175% where Width*RenderScaling can drift by +/-1px).
+    /// </summary>
+    public static bool TryGetWindowPhysicalRect(IntPtr hwnd, out Avalonia.PixelRect rect)
+    {
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT rc) && rc.Width > 0 && rc.Height > 0)
+        {
+            rect = new Avalonia.PixelRect(rc.Left, rc.Top, rc.Width, rc.Height);
+            return true;
+        }
+        rect = default;
+        return false;
+    }
+
     public static void ApplyStickyWindowStyle(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return;
@@ -445,14 +468,16 @@ internal static class Win32Interop
         if (trackedNotes.Count == 0 || result.Count >= maxTotal)
             return result.ToArray();
 
-        // Keep only currently live & visible GlassNote windows so a closing handle can never
-        // stall remainingNotes > 0 and accidentally exclude windows below!
+        // Keep only currently live, visible, non-cloaked GlassNote windows (virtual-desktop safe)
         var liveNotes = new System.Collections.Generic.List<(IntPtr Hwnd, Avalonia.PixelRect Bounds)>(trackedNotes.Count);
         for (int i = 0; i < trackedNotes.Count; i++)
         {
             var n = trackedNotes[i];
-            if (n.Hwnd != IntPtr.Zero && IsWindow(n.Hwnd) && IsWindowVisible(n.Hwnd))
-                liveNotes.Add(n);
+            if (n.Hwnd == IntPtr.Zero || !IsWindow(n.Hwnd) || !IsWindowVisible(n.Hwnd))
+                continue;
+            if (DwmGetWindowAttribute(n.Hwnd, DWMWA_CLOAKED, out int noteCloaked, sizeof(int)) == 0 && noteCloaked != 0)
+                continue;
+            liveNotes.Add(n);
         }
         if (liveNotes.Count == 0)
             return result.ToArray();
@@ -460,7 +485,7 @@ internal static class Win32Interop
         uint currentPid = (uint)Environment.ProcessId;
         var seenNotes = new System.Collections.Generic.HashSet<IntPtr>();
         int remainingNotes = liveNotes.Count;
-        const int margin = 48;
+        const int margin = 12;
         var clsBuf = new StringBuilder(64);
 
         EnumWindows((hwnd, _) =>
@@ -493,6 +518,16 @@ internal static class Win32Interop
 
             if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
                 return true;
+
+            // Skip invisible 0-alpha layered click-through system overlays (IME/NVIDIA/PowerToys)
+            // so they never waste the 25-HWND MagSetWindowFilterList budget!
+            nint exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_LAYERED) != 0 &&
+                GetLayeredWindowAttributes(hwnd, out uint _, out byte alpha, out uint flags) &&
+                (flags & LWA_ALPHA) != 0 && alpha == 0)
+            {
+                return true;
+            }
 
             if (!GetWindowRect(hwnd, out RECT rc) || rc.Width <= 0 || rc.Height <= 0)
                 return true;

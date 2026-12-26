@@ -249,11 +249,7 @@ public partial class NoteWindow : Window
         PointerEntered += OnWindowPointerEntered;
         PointerExited += OnWindowPointerExited;
         Deactivated += OnWindowDeactivated;
-        Activated += (_, _) =>
-        {
-            UpdateChromeVisibility();
-            DesktopBackdropService.Shared.RequestNoteRegionRefresh();
-        };
+        Activated += (_, _) => UpdateChromeVisibility();
 
         AddHandler(KeyDownEvent, OnGlobalPreviewKeyDown, RoutingStrategies.Tunnel);
         ContentScroll.AddHandler(PointerWheelChangedEvent, OnSmoothScrollWheel, RoutingStrategies.Tunnel);
@@ -278,10 +274,13 @@ public partial class NoteWindow : Window
         {
             Win32Interop.ApplyStickyWindowStyle(_cachedHwnd);
             Win32Interop.DisableDwmWindowFrame(_cachedHwnd);
-            DesktopBackdropService.Shared.RegisterExcludedWindow(_cachedHwnd);
         }
 
+        // Register canonical Win32 physical bounds BEFORE registering excluded HWND
         UpdateTrackedBackdropBounds();
+        if (_cachedHwnd != IntPtr.Zero)
+            DesktopBackdropService.Shared.RegisterExcludedWindow(_cachedHwnd);
+
         UpdateChromeVisibility();
         InvalidateGlassVisuals();
         EvaluateAdaptiveContrast(force: true);
@@ -307,6 +306,9 @@ public partial class NoteWindow : Window
 
     private PixelRect GetPhysicalWindowBounds()
     {
+        if (_cachedHwnd != IntPtr.Zero && Win32Interop.TryGetWindowPhysicalRect(_cachedHwnd, out var winRect))
+            return winRect;
+
         double scale = RenderScaling > 0 ? RenderScaling : 1.0;
         int w = Math.Max(16, (int)Math.Round(Width * scale));
         int h = Math.Max(16, (int)Math.Round(Height * scale));
@@ -341,6 +343,7 @@ public partial class NoteWindow : Window
         if (_isDragging || _resizeDir is not null) return;
 
         UpdateTrackedBackdropBounds();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
         InvalidateGlassVisuals();
         if (!_isApplyingGeometry)
         {
@@ -355,6 +358,7 @@ public partial class NoteWindow : Window
         if (_resizeDir is not null) return;
 
         UpdateTrackedBackdropBounds();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
         InvalidateGlassVisuals();
         if (!_isApplyingGeometry && !_note.IsCollapsed)
         {
@@ -556,7 +560,6 @@ public partial class NoteWindow : Window
         PalettePopover.IsVisible = false;
         if (!_isPointerInside)
             UpdateChromeVisibility();
-        DesktopBackdropService.Shared.RequestNoteRegionRefresh();
     }
 
     private bool IsChromeShown() =>
@@ -708,6 +711,8 @@ public partial class NoteWindow : Window
         {
             _isApplyingGeometry = false;
         }
+        UpdateTrackedBackdropBounds();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
         InvalidateGlassVisuals();
     }
 

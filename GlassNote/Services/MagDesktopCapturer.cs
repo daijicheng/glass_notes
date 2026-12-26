@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace GlassNote.Services;
@@ -7,10 +8,12 @@ namespace GlassNote.Services;
 /// Conflict-free DWM screen capturer powered by Windows Magnification API (MagSetWindowFilterList).
 /// - Excludes GlassNote HWNDs + any upper Z-order occluding windows ONLY from our own sampler
 ///   (NEVER touches WDA_EXCLUDEFROMCAPTURE).
-/// - Maintains an independent 8-bit baseline fingerprint of the tracked note region so that when
-///   a note is dragged onto an HDR photo/app (already captured with hue-preserving 16-bit FP16 by DXGI),
-///   self-redraws (typing, hover, style switching) match the 8-bit baseline and NEVER overwrite the
-///   clean FP16 HDR pixels in the shared backing buffer!
+/// - Maintains PER-WINDOW 8-bit Mag baselines keyed by HWND so opening/closing/moving another window
+///   (e.g. NotesDrawerWindow or a second note) NEVER invalidates an existing note's baseline.
+/// - CRITICAL HDR PROTECTION: when <c>preserveExistingOnBaselineMiss</c> is true (always on when DXGI
+///   1.5 FP16 has already populated the shared backing buffer), a missing or resized baseline ONLY
+///   records the new 8-bit fingerprint and NEVER performs a destructive full-region 8-bit overwrite!
+/// - Only 16x16 tiles that genuinely differ vs the per-window 8-bit baseline are written back.
 /// - Must be created, invoked, and disposed on the same dedicated background thread.
 /// </summary>
 internal sealed unsafe class MagDesktopCapturer : IDisposable
@@ -112,6 +115,17 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     private static bool _classRegistered;
     private const string HostClassName = "GlassNoteMagBackdropHost_v1";
 
+    private sealed class WindowBaseline
+    {
+        public byte[] Pixels = Array.Empty<byte>();
+        public int ScreenX;
+        public int ScreenY;
+        public int Width;
+        public int Height;
+        public bool Valid;
+    }
+
+    private readonly Dictionary<IntPtr, WindowBaseline> _baselines = new();
     private readonly MagImageScalingCallback _callbackDelegate;
     private IntPtr _hostHwnd;
     private IntPtr _magHwnd;
@@ -121,17 +135,10 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     private int _currentHeight;
     private IntPtr[]? _lastExcludedHwnds;
 
-    // Independent 8-bit Mag fingerprint baseline for the note region (protects DXGI FP16 HDR pixels!)
-    private byte[] _baselinePixels = Array.Empty<byte>();
-    private int _baselineX;
-    private int _baselineY;
-    private int _baselineW;
-    private int _baselineH;
-    private bool _hasBaseline;
-
-    // Active synchronous capture target
+    // Active synchronous capture context (same dedicated capture thread)
     private byte[]? _targetBuffer;
     private object? _bufferWriteLock;
+    private WindowBaseline? _activeBaseline;
     private int _reqScreenX;
     private int _reqScreenY;
     private int _dstOffsetX;
@@ -140,7 +147,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     private int _virtualHeight;
     private bool _forceWrite;
     private bool _baselineOnly;
-    private bool _useBaselineDiff;
+    private bool _preserveExistingOnBaselineMiss;
     private bool _callbackInvoked;
     private bool _callbackPixelsChanged;
 
@@ -218,7 +225,16 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         }
     }
 
-    public void InvalidateBaseline() => _hasBaseline = false;
+    public void InvalidateAllBaselines()
+    {
+        foreach (var b in _baselines.Values)
+            b.Valid = false;
+    }
+
+    public void RemoveBaseline(IntPtr hwnd)
+    {
+        _baselines.Remove(hwnd);
+    }
 
     public bool UpdateExcludedWindows(IntPtr[] excludedHwnds)
     {
@@ -253,13 +269,14 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     }
 
     /// <summary>
-    /// Captures the region with excluded windows hidden by DWM.
-    /// - When <paramref name="baselineOnly"/> is true: records ONLY the 8-bit Mag fingerprint baseline
-    ///   without overwriting <paramref name="targetBuffer"/> (preserves DXGI 1.5 FP16 HDR pixels!).
-    /// - When <paramref name="useBaselineDiff"/> is true: compares against the previous 8-bit Mag baseline
-    ///   so unchanged underlying HDR content is NEVER overwritten by 8-bit Mag on self-redraws!
+    /// Captures a single window's exact physical rect (ZERO outer halo!), keyed to <paramref name="baselineKey"/>.
+    /// - When <paramref name="baselineOnly"/> is true: records ONLY the 8-bit baseline (never touches targetBuffer).
+    /// - When <paramref name="preserveExistingOnBaselineMiss"/> is true: if no matching baseline exists yet
+    ///   (e.g. after move, resize, collapse, open), records the new baseline WITHOUT performing a destructive
+    ///   full-region 8-bit overwrite over DXGI 1.5 FP16 HDR pixels!
     /// </summary>
-    public bool CaptureRegion(
+    public bool CaptureWindowRegion(
+        IntPtr baselineKey,
         int screenX,
         int screenY,
         int width,
@@ -272,7 +289,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         bool forceWrite,
         out bool pixelsChanged,
         bool baselineOnly = false,
-        bool useBaselineDiff = false,
+        bool preserveExistingOnBaselineMiss = true,
         object? bufferWriteLock = null)
     {
         pixelsChanged = false;
@@ -296,8 +313,19 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
             _currentHeight = ch;
         }
 
+        WindowBaseline? baseline = null;
+        if (baselineKey != IntPtr.Zero)
+        {
+            if (!_baselines.TryGetValue(baselineKey, out baseline))
+            {
+                baseline = new WindowBaseline();
+                _baselines[baselineKey] = baseline;
+            }
+        }
+
         _targetBuffer = targetBuffer;
         _bufferWriteLock = bufferWriteLock;
+        _activeBaseline = baseline;
         _reqScreenX = x0;
         _reqScreenY = y0;
         _dstOffsetX = x0 - virtualLeft;
@@ -306,7 +334,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         _virtualHeight = virtualHeight;
         _forceWrite = forceWrite;
         _baselineOnly = baselineOnly;
-        _useBaselineDiff = useBaselineDiff;
+        _preserveExistingOnBaselineMiss = preserveExistingOnBaselineMiss;
         _callbackInvoked = false;
         _callbackPixelsChanged = false;
 
@@ -321,6 +349,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         {
             _targetBuffer = null;
             _bufferWriteLock = null;
+            _activeBaseline = null;
         }
     }
 
@@ -342,6 +371,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         int srcW = (int)srcheader.width;
         int srcH = (int)srcheader.height;
         int srcStride = (int)srcheader.stride;
+        // Guard against non-32bpp unexpected stride/format
         if (srcW <= 0 || srcH <= 0 || srcStride < srcW * 4)
             return true;
 
@@ -353,85 +383,40 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         int dstStride = _virtualWidth * 4;
         int rowBytes = copyW * 4;
         byte* srcBase = (byte*)srcdata + srcheader.offset;
+        var baseline = _activeBaseline;
 
         // Baseline-only mode: record 8-bit Mag fingerprint without touching the shared HDR backing buffer!
         if (_baselineOnly)
         {
-            StoreBaseline(srcBase, srcStride, _reqScreenX, _reqScreenY, copyW, copyH);
+            if (baseline is not null)
+                StoreBaseline(baseline, srcBase, srcStride, _reqScreenX, _reqScreenY, copyW, copyH);
             _callbackPixelsChanged = false;
             return true;
         }
 
-        bool canCompareBaseline = _useBaselineDiff
-            && _hasBaseline
-            && _baselineX == _reqScreenX
-            && _baselineY == _reqScreenY
-            && _baselineW == copyW
-            && _baselineH == copyH
-            && _baselinePixels.Length >= copyW * copyH * 4;
+        bool hasMatchingBaseline = baseline is not null
+            && baseline.Valid
+            && baseline.ScreenX == _reqScreenX
+            && baseline.ScreenY == _reqScreenY
+            && baseline.Width == copyW
+            && baseline.Height == copyH
+            && baseline.Pixels.Length >= copyW * copyH * 4;
 
-        bool changed = _forceWrite;
-
-        if (!changed && canCompareBaseline)
+        // CRITICAL HDR GUARD: if this window moved/resized/collapsed/opened and has no baseline for its new rect,
+        // and DXGI 1.5 FP16 has already populated the shared backing buffer, NEVER do a full-region 8-bit overwrite!
+        // Record the baseline cleanly and keep the authentic FP16 HDR pixels intact!
+        if (!hasMatchingBaseline && _preserveExistingOnBaselineMiss && !_forceWrite)
         {
-            int stepY = Math.Max(1, Math.Min(6, copyH / 4));
-            int stepX = Math.Max(1, Math.Min(6, copyW / 4));
-            int baseStride = copyW * 4;
-            fixed (byte* bPtr = _baselinePixels)
-            {
-                for (int row = 0; row < copyH && !changed; row += stepY)
-                {
-                    byte* sRow = srcBase + (long)row * srcStride;
-                    byte* bRow = bPtr + (long)row * baseStride;
-                    for (int col = 0; col < copyW; col += stepX)
-                    {
-                        int off = col * 4;
-                        if (Math.Abs(sRow[off] - bRow[off]) > 1 ||
-                            Math.Abs(sRow[off + 1] - bRow[off + 1]) > 1 ||
-                            Math.Abs(sRow[off + 2] - bRow[off + 2]) > 1)
-                        {
-                            changed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        else if (!changed)
-        {
-            int stepY = Math.Max(1, Math.Min(6, copyH / 4));
-            int stepX = Math.Max(1, Math.Min(6, copyW / 4));
-            fixed (byte* dstBase = dstBuf)
-            {
-                for (int row = 0; row < copyH && !changed; row += stepY)
-                {
-                    byte* sRow = srcBase + (long)row * srcStride;
-                    byte* dRow = dstBase + (long)(_dstOffsetY + row) * dstStride + _dstOffsetX * 4;
-                    for (int col = 0; col < copyW; col += stepX)
-                    {
-                        int off = col * 4;
-                        if (Math.Abs(sRow[off] - dRow[off]) > 1 ||
-                            Math.Abs(sRow[off + 1] - dRow[off + 1]) > 1 ||
-                            Math.Abs(sRow[off + 2] - dRow[off + 2]) > 1)
-                        {
-                            changed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!changed)
-        {
+            if (baseline is not null)
+                StoreBaseline(baseline, srcBase, srcStride, _reqScreenX, _reqScreenY, copyW, copyH);
             _callbackPixelsChanged = false;
             return true;
         }
 
-        // Real underlying change detected: copy ONLY the 16x16 tiles that actually changed vs baseline!
-        // Acquire _bufferWriteLock ONLY around the sub-millisecond pixel blit (never across MagSetWindowSource!).
-        if (canCompareBaseline)
+        if (hasMatchingBaseline && baseline is not null)
         {
+            // Fine-grained 16x16 tile diff directly against the per-window 8-bit baseline (no coarse step=6 pre-check!).
+            // Copies ONLY tiles that genuinely changed while holding _bufferWriteLock for <0.2ms.
             const int tile = 16;
             int baseStride = copyW * 4;
             bool anyTileChanged = false;
@@ -440,7 +425,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
             try
             {
                 fixed (byte* dstBase = dstBuf)
-                fixed (byte* bPtr = _baselinePixels)
+                fixed (byte* bPtr = baseline.Pixels)
                 {
                     for (int ty = 0; ty < copyH; ty += tile)
                     {
@@ -458,9 +443,9 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
                                     for (int rx = 0; rx < tw; rx += 2)
                                     {
                                         int off = rx * 4;
-                                        if (Math.Abs(sRow[off] - bRow[off]) > 1 ||
-                                            Math.Abs(sRow[off + 1] - bRow[off + 1]) > 1 ||
-                                            Math.Abs(sRow[off + 2] - bRow[off + 2]) > 1)
+                                        if (Math.Abs(sRow[off] - bRow[off]) > 2 ||
+                                            Math.Abs(sRow[off + 1] - bRow[off + 1]) > 2 ||
+                                            Math.Abs(sRow[off + 2] - bRow[off + 2]) > 2)
                                         {
                                             tileDirty = true;
                                             break;
@@ -492,7 +477,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
             return true;
         }
 
-        // Full region write when no matching baseline exists yet
+        // Pure-Mag fallback mode (only when DXGI is unavailable, e.g. RDP)
         var fullLock = _bufferWriteLock;
         if (fullLock is not null) System.Threading.Monitor.Enter(fullLock);
         try
@@ -512,21 +497,21 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
             if (fullLock is not null) System.Threading.Monitor.Exit(fullLock);
         }
 
-        if (_useBaselineDiff)
-            StoreBaseline(srcBase, srcStride, _reqScreenX, _reqScreenY, copyW, copyH);
+        if (baseline is not null)
+            StoreBaseline(baseline, srcBase, srcStride, _reqScreenX, _reqScreenY, copyW, copyH);
 
         _callbackPixelsChanged = true;
         return true;
     }
 
-    private void StoreBaseline(byte* srcBase, int srcStride, int sx, int sy, int w, int h)
+    private static void StoreBaseline(WindowBaseline baseline, byte* srcBase, int srcStride, int sx, int sy, int w, int h)
     {
         int bytes = w * h * 4;
-        if (_baselinePixels.Length < bytes)
-            _baselinePixels = new byte[bytes];
+        if (baseline.Pixels.Length < bytes)
+            baseline.Pixels = new byte[bytes];
 
         int dstStride = w * 4;
-        fixed (byte* bBase = _baselinePixels)
+        fixed (byte* bBase = baseline.Pixels)
         {
             for (int row = 0; row < h; row++)
             {
@@ -538,11 +523,11 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
             }
         }
 
-        _baselineX = sx;
-        _baselineY = sy;
-        _baselineW = w;
-        _baselineH = h;
-        _hasBaseline = true;
+        baseline.ScreenX = sx;
+        baseline.ScreenY = sy;
+        baseline.Width = w;
+        baseline.Height = h;
+        baseline.Valid = true;
     }
 
     private void Cleanup()
@@ -566,7 +551,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         _currentWidth = 0;
         _currentHeight = 0;
         _lastExcludedHwnds = null;
-        _hasBaseline = false;
+        _baselines.Clear();
     }
 
     public void Dispose()

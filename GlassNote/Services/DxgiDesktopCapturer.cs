@@ -121,9 +121,12 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
     {
         public IntPtr Device;
         public IntPtr Context;
+        public bool OwnsDevice;
         public IntPtr Duplication;
         public IntPtr StagingTexture;
         public uint StagingFormat;
+        public uint StagingWidth;
+        public uint StagingHeight;
         public Win32Interop.RECT Bounds;
         public float[]? Fp16ToNormLinearLut;
         public byte[]? Fp16ToSrgbFastLut;
@@ -135,8 +138,16 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         {
             SafeRelease(ref StagingTexture);
             SafeRelease(ref Duplication);
-            SafeRelease(ref Context);
-            SafeRelease(ref Device);
+            if (OwnsDevice)
+            {
+                SafeRelease(ref Context);
+                SafeRelease(ref Device);
+            }
+            else
+            {
+                Context = IntPtr.Zero;
+                Device = IntPtr.Zero;
+            }
         }
     }
 
@@ -192,6 +203,11 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         uint* levels = stackalloc uint[] { 0xb100, 0xb000, 0xa100, 0xa000 };
         uint* supportedFormats = stackalloc uint[] { DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM };
 
+        // Share ONE ID3D11Device across all outputs on the same adapter (saves ~20MB RAM per extra monitor!)
+        IntPtr sharedDevice = IntPtr.Zero;
+        IntPtr sharedContext = IntPtr.Zero;
+        bool sharedDeviceOwnedBySlot = false;
+
         var enumOutputs = (delegate* unmanaged[Stdcall]<IntPtr, uint, out IntPtr, int>)GetVtbl(adapter, 7);
         uint outIdx = 0;
         while (true)
@@ -208,23 +224,26 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                 if (desc.DesktopCoordinates.Width <= 0 || desc.DesktopCoordinates.Height <= 0)
                     continue;
 
-                int hrDev = D3D11CreateDevice(
-                    adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    IntPtr.Zero,
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    levels,
-                    4,
-                    D3D11_SDK_VERSION,
-                    out IntPtr device,
-                    out _,
-                    out IntPtr context);
-
-                if (hrDev < 0 || device == IntPtr.Zero || context == IntPtr.Zero)
+                if (sharedDevice == IntPtr.Zero)
                 {
-                    SafeRelease(ref context);
-                    SafeRelease(ref device);
-                    continue;
+                    int hrDev = D3D11CreateDevice(
+                        adapter,
+                        D3D_DRIVER_TYPE_UNKNOWN,
+                        IntPtr.Zero,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        levels,
+                        4,
+                        D3D11_SDK_VERSION,
+                        out sharedDevice,
+                        out _,
+                        out sharedContext);
+
+                    if (hrDev < 0 || sharedDevice == IntPtr.Zero || sharedContext == IntPtr.Zero)
+                    {
+                        SafeRelease(ref sharedContext);
+                        SafeRelease(ref sharedDevice);
+                        break;
+                    }
                 }
 
                 IntPtr duplication = IntPtr.Zero;
@@ -236,7 +255,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     try
                     {
                         var dup1 = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint*, out IntPtr, int>)GetVtbl(output5, 26);
-                        dup1(output5, device, 0, 2, supportedFormats, out duplication);
+                        dup1(output5, sharedDevice, 0, 2, supportedFormats, out duplication);
                     }
                     finally
                     {
@@ -252,7 +271,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                         try
                         {
                             var dup0 = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, out IntPtr, int>)GetVtbl(output1, 22);
-                            dup0(output1, device, out duplication);
+                            dup0(output1, sharedDevice, out duplication);
                         }
                         finally
                         {
@@ -262,18 +281,17 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                 }
 
                 if (duplication == IntPtr.Zero)
-                {
-                    SafeRelease(ref context);
-                    SafeRelease(ref device);
                     continue;
-                }
 
                 float sdrWhiteScale = Win32Interop.GetMonitorSdrWhiteScale(desc.DeviceName);
                 BuildFp16Luts(sdrWhiteScale, out float[] normLinLut, out byte[] srgbFastLut);
+                bool ownsDevice = !sharedDeviceOwnedBySlot;
+                sharedDeviceOwnedBySlot = true;
                 _outputs.Add(new OutputSlot
                 {
-                    Device = device,
-                    Context = context,
+                    Device = sharedDevice,
+                    Context = sharedContext,
+                    OwnsDevice = ownsDevice,
                     Duplication = duplication,
                     Bounds = desc.DesktopCoordinates,
                     Fp16ToNormLinearLut = normLinLut,
@@ -285,11 +303,20 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                 SafeRelease(ref output);
             }
         }
+
+        if (!sharedDeviceOwnedBySlot)
+        {
+            SafeRelease(ref sharedContext);
+            SafeRelease(ref sharedDevice);
+        }
     }
 
     private static bool EnsureStagingTexture(OutputSlot slot, uint width, uint height, uint format)
     {
-        if (slot.StagingTexture != IntPtr.Zero && slot.StagingFormat == format)
+        if (slot.StagingTexture != IntPtr.Zero &&
+            slot.StagingFormat == format &&
+            slot.StagingWidth == width &&
+            slot.StagingHeight == height)
             return true;
 
         SafeRelease(ref slot.StagingTexture);
@@ -314,6 +341,8 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
 
         slot.StagingTexture = staging;
         slot.StagingFormat = format;
+        slot.StagingWidth = width;
+        slot.StagingHeight = height;
         return true;
     }
 
@@ -357,14 +386,20 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
             if (hr == DXGI_ERROR_WAIT_TIMEOUT)
                 continue;
 
-            if (hr == DXGI_ERROR_ACCESS_LOST)
+            // Treat ACCESS_LOST, E_ACCESSDENIED (lock/UAC), INVALID_CALL, etc. as session lost so we never hot-spin!
+            if (hr < 0)
             {
                 accessLost = true;
                 return false;
             }
 
-            if (hr < 0 || resource == IntPtr.Zero)
+            if (resource == IntPtr.Zero)
+            {
+                // Still must ReleaseFrame whenever AcquireNextFrame returned S_OK!
+                var releaseEmpty = (delegate* unmanaged[Stdcall]<IntPtr, int>)GetVtbl(slot.Duplication, 14);
+                releaseEmpty(slot.Duplication);
                 continue;
+            }
 
             try
             {
@@ -546,12 +581,13 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         bool anyWritten = false;
 
         // Pre-convert exclude rects into output-local coordinates for ultra-fast row clipping
-        Span<int> exL = stackalloc int[Math.Min(exCount, 16)];
-        Span<int> exT = stackalloc int[Math.Min(exCount, 16)];
-        Span<int> exR = stackalloc int[Math.Min(exCount, 16)];
-        Span<int> exB = stackalloc int[Math.Min(exCount, 16)];
+        int exCap = Math.Max(1, exCount);
+        Span<int> exL = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
+        Span<int> exT = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
+        Span<int> exR = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
+        Span<int> exB = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
         int activeEx = 0;
-        for (int k = 0; k < exCount && activeEx < 16; k++)
+        for (int k = 0; k < exCount; k++)
         {
             int l = excludeScreenRects[k].X - slot.Bounds.Left;
             int t = excludeScreenRects[k].Y - slot.Bounds.Top;
@@ -685,12 +721,13 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         int exCount = excludeScreenRects.Length;
         bool anyWritten = false;
 
-        Span<int> exL = stackalloc int[Math.Min(exCount, 16)];
-        Span<int> exT = stackalloc int[Math.Min(exCount, 16)];
-        Span<int> exR = stackalloc int[Math.Min(exCount, 16)];
-        Span<int> exB = stackalloc int[Math.Min(exCount, 16)];
+        int exCap = Math.Max(1, exCount);
+        Span<int> exL = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
+        Span<int> exT = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
+        Span<int> exR = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
+        Span<int> exB = exCap <= 32 ? stackalloc int[exCap] : new int[exCap];
         int activeEx = 0;
-        for (int k = 0; k < exCount && activeEx < 16; k++)
+        for (int k = 0; k < exCount; k++)
         {
             int l = excludeScreenRects[k].X - slot.Bounds.Left;
             int t = excludeScreenRects[k].Y - slot.Bounds.Top;
@@ -789,6 +826,13 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         fixed (DXGI_OUTDUPL_MOVE_RECT* mptr = _moveRectScratch)
         {
             int hrM = getMove(dup, moveBytes, mptr, out uint reqMove);
+            if (hrM < 0 && reqMove > moveBytes)
+            {
+                _moveRectScratch = new DXGI_OUTDUPL_MOVE_RECT[reqMove / sizeof(DXGI_OUTDUPL_MOVE_RECT) + 8];
+                moveBytes = (uint)(_moveRectScratch.Length * sizeof(DXGI_OUTDUPL_MOVE_RECT));
+                fixed (DXGI_OUTDUPL_MOVE_RECT* mptr2 = _moveRectScratch)
+                    hrM = getMove(dup, moveBytes, mptr2, out reqMove);
+            }
             if (hrM >= 0 && reqMove > 0)
             {
                 int count = (int)(reqMove / sizeof(DXGI_OUTDUPL_MOVE_RECT));

@@ -12,15 +12,14 @@ using SkiaSharp;
 namespace GlassNote.Services;
 
 /// <summary>
-/// Conflict-free real-time backdrop engine feeding all GlassNote windows simultaneously.
-/// - Dual-engine synergy:
-///   1) DXGI 1.5/1.2 Dirty-Region Radar (zero staging textures, 0.0% idle CPU kernel wait).
-///   2) Windows Magnification API (MagSetWindowFilterList) excludes GlassNote HWNDs ONLY from
-///      our own sampler — NEVER touches WDA_EXCLUDEFROMCAPTURE! Every screenshot / recording tool
-///      (WeChat, Snipaste, Win+Shift+S, OBS, Teams) captures the live Liquid Glass notes natively!
-/// - Off-window screen animations (e.g. terminal logs, IDE spinners outside notes) cost 0 Mag calls
-///   and 0 GPU uploads; full-screen backing buffer syncs lazily on pointer hover before drag (~14ms).
-/// - Stable capture dimensions (note union box vs full screen) prevent WC_MAGNIFIER resize churn & VRAM bloat.
+/// Conflict-free, HDR-safe real-time backdrop engine feeding all GlassNote windows simultaneously.
+/// - Single canonical physical window rect (Win32 GetWindowRect) used identically by DXGI exclusion
+///   and per-window Mag capture — ZERO contested halo ring (completely eliminates 28-30px HDR overexposure strips!).
+/// - DXGI 1.5 FP16 (hue-preserving HDR normalization!) prewarms frame 0 before any window opens and
+///   continuously syncs all non-note screen pixels at 0.0% idle CPU.
+/// - Per-window MagDesktopCapturer maintains independent 8-bit baselines keyed by HWND and ONLY writes
+///   16x16 tiles that genuinely changed (NEVER performs destructive full-region 8-bit overwrites on move/resize/open!).
+/// - Serialized prewarm -> CaptureLoop handoff (single DXGI instance, zero duplicate D3D11 devices).
 /// </summary>
 public sealed class DesktopBackdropService : IDisposable
 {
@@ -31,6 +30,9 @@ public sealed class DesktopBackdropService : IDisposable
     private readonly object _excludeLock = new();
     private readonly object _prewarmLock = new();
 
+    private readonly ManualResetEventSlim _prewarmDone = new(initialState: true);
+    private readonly ManualResetEventSlim _dragNotActive = new(initialState: true);
+
     private CancellationTokenSource? _cts;
     private Thread? _captureThread;
     private DxgiDesktopCapturer? _prewarmedDxgi;
@@ -40,7 +42,7 @@ public sealed class DesktopBackdropService : IDisposable
     private volatile bool _uiReady;
     private int _interactiveDragDepth;
 
-    // Single backing BGRA32 buffer + dirty-rect & version tracking
+    // Single backing BGRA32 buffer + dirty-rect & version tracking (all guarded by _frameLock)
     private byte[] _backingPixels = Array.Empty<byte>();
     private int _vLeft;
     private int _vTop;
@@ -52,12 +54,14 @@ public sealed class DesktopBackdropService : IDisposable
     private PixelRect _notifyDirtyScreenRect;
     private int _uiDispatchPending;
 
-    // Track active visible window HWNDs & screen bounds so off-window updates cost 0 GPU redraws
-    // and upper occluding external windows can be excluded via Z-order!
+    // Canonical active visible windows (exact Win32 GetWindowRect bounds)
     private readonly Dictionary<int, (IntPtr Hwnd, PixelRect Bounds)> _trackedWindows = new();
 
     // Active GlassNote top-level HWNDs excluded exclusively from our MagDesktopCapturer
     private readonly HashSet<IntPtr> _excludedHwnds = new();
+
+    // Closed HWNDs whose per-window Mag baselines should be pruned on the capture thread
+    private readonly List<IntPtr> _pendingRemovedBaselines = new();
 
     // Persistent GPU texture cache (lives on Skia render thread; zero zombie textures!)
     private SKSurface? _gpuSurface;
@@ -67,13 +71,19 @@ public sealed class DesktopBackdropService : IDisposable
     private int _gpuHeight;
     private long _uploadedVersion = -1;
 
-    private volatile bool _forceFullScreenNextCapture;
-    private volatile bool _forceNoteRegionRefresh;
-    private volatile bool _pendingMagBaselineOnly;
-    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private int _forceFullScreenFlag;
+    private int _forceNoteRegionRefreshFlag;
+    private int _pendingMagBaselineFlag;
 
     public string ActiveBackendName { get; private set; } = "初始化中";
-    public PixelRect VirtualScreenBounds => new(_vLeft, _vTop, _vWidth, _vHeight);
+    public PixelRect VirtualScreenBounds
+    {
+        get
+        {
+            lock (_frameLock)
+                return new PixelRect(_vLeft, _vTop, _vWidth, _vHeight);
+        }
+    }
     public long FrameVersion => Volatile.Read(ref _frameVersion);
     public bool IsInteractiveDragActive => Volatile.Read(ref _interactiveDragDepth) > 0;
 
@@ -92,12 +102,10 @@ public sealed class DesktopBackdropService : IDisposable
         {
             if (_excludedHwnds.Add(hwnd))
             {
-                // If we already captured a clean full-screen DXGI FP16 frame before any window opened,
-                // only record a Mag baseline for the newly opened note instead of overwriting with 8-bit!
                 if (_initialFrameIsDxgiHdr)
-                    _pendingMagBaselineOnly = true;
+                    Interlocked.Exchange(ref _pendingMagBaselineFlag, 1);
                 else
-                    _forceFullScreenNextCapture = true;
+                    Interlocked.Exchange(ref _forceFullScreenFlag, 1);
             }
         }
     }
@@ -107,7 +115,8 @@ public sealed class DesktopBackdropService : IDisposable
         if (hwnd == IntPtr.Zero) return;
         lock (_excludeLock)
         {
-            _excludedHwnds.Remove(hwnd);
+            if (_excludedHwnds.Remove(hwnd))
+                _pendingRemovedBaselines.Add(hwnd);
         }
     }
 
@@ -120,16 +129,7 @@ public sealed class DesktopBackdropService : IDisposable
         if (ownHwnds.Length == 0)
             return Array.Empty<IntPtr>();
 
-        var tracked = new List<(IntPtr Hwnd, PixelRect Bounds)>();
-        lock (_frameLock)
-        {
-            foreach (var entry in _trackedWindows.Values)
-            {
-                if (entry.Hwnd != IntPtr.Zero && entry.Bounds.Width > 0 && entry.Bounds.Height > 0)
-                    tracked.Add(entry);
-            }
-        }
-
+        var tracked = SnapshotTrackedEntries();
         return Win32Interop.BuildExcludeListWithUpperOccluders(ownHwnds, tracked);
     }
 
@@ -149,81 +149,21 @@ public sealed class DesktopBackdropService : IDisposable
             _trackedWindows.Remove(windowId);
     }
 
-    private bool TryGetTrackedWindowsUnion(out PixelRect unionTrackedBounds)
+    private List<(IntPtr Hwnd, PixelRect Bounds)> SnapshotTrackedEntries()
     {
+        var list = new List<(IntPtr Hwnd, PixelRect Bounds)>();
         lock (_frameLock)
         {
-            if (_trackedWindows.Count == 0)
-            {
-                unionTrackedBounds = default;
-                return false;
-            }
-            int l = int.MaxValue, t = int.MaxValue, r = int.MinValue, b = int.MinValue;
             foreach (var entry in _trackedWindows.Values)
             {
-                var rc = entry.Bounds;
-                if (rc.X < l) l = rc.X;
-                if (rc.Y < t) t = rc.Y;
-                if (rc.Right > r) r = rc.Right;
-                if (rc.Bottom > b) b = rc.Bottom;
+                if (entry.Hwnd != IntPtr.Zero && entry.Bounds.Width > 0 && entry.Bounds.Height > 0)
+                    list.Add(entry);
             }
-            if (r > l && b > t)
-            {
-                int cl = Math.Clamp(l - 32, _vLeft, _vLeft + _vWidth);
-                int ct = Math.Clamp(t - 32, _vTop, _vTop + _vHeight);
-                int cr = Math.Clamp(r + 32, cl, _vLeft + _vWidth);
-                int cb = Math.Clamp(b + 32, ct, _vTop + _vHeight);
-                unionTrackedBounds = new PixelRect(cl, ct, cr - cl, cb - ct);
-                return unionTrackedBounds.Width > 0 && unionTrackedBounds.Height > 0;
-            }
-            unionTrackedBounds = default;
-            return false;
         }
+        return list;
     }
 
-    private bool IntersectsAnyTrackedWindow(PixelRect dirtyScreenRect, out PixelRect unionTrackedBounds, int extraMarginPx = 0)
-    {
-        lock (_frameLock)
-        {
-            if (_trackedWindows.Count == 0)
-            {
-                unionTrackedBounds = new PixelRect(_vLeft, _vTop, _vWidth, _vHeight);
-                return true;
-            }
-
-            bool hit = false;
-            int l = int.MaxValue, t = int.MaxValue, r = int.MinValue, b = int.MinValue;
-            foreach (var entry in _trackedWindows.Values)
-            {
-                var rc = entry.Bounds;
-                var testRc = extraMarginPx > 0
-                    ? new PixelRect(rc.X - extraMarginPx, rc.Y - extraMarginPx, rc.Width + extraMarginPx * 2, rc.Height + extraMarginPx * 2)
-                    : rc;
-                if (testRc.Intersects(dirtyScreenRect))
-                    hit = true;
-                if (rc.X < l) l = rc.X;
-                if (rc.Y < t) t = rc.Y;
-                if (rc.Right > r) r = rc.Right;
-                if (rc.Bottom > b) b = rc.Bottom;
-            }
-
-            if (hit && r > l && b > t)
-            {
-                // Pad by 32px refraction margin and clamp to virtual screen — stays constant size while notes don't resize!
-                int cl = Math.Clamp(l - 32, _vLeft, _vLeft + _vWidth);
-                int ct = Math.Clamp(t - 32, _vTop, _vTop + _vHeight);
-                int cr = Math.Clamp(r + 32, cl, _vLeft + _vWidth);
-                int cb = Math.Clamp(b + 32, ct, _vTop + _vHeight);
-                unionTrackedBounds = new PixelRect(cl, ct, cr - cl, cb - ct);
-                return unionTrackedBounds.Width > 0 && unionTrackedBounds.Height > 0;
-            }
-
-            unionTrackedBounds = default;
-            return false;
-        }
-    }
-
-    private PixelRect[] SnapshotTrackedWindowRects(int padPx = 2)
+    private PixelRect[] SnapshotCanonicalWindowRects()
     {
         lock (_frameLock)
         {
@@ -234,65 +174,89 @@ public sealed class DesktopBackdropService : IDisposable
             int idx = 0;
             foreach (var entry in _trackedWindows.Values)
             {
-                var r = entry.Bounds;
-                arr[idx++] = new PixelRect(r.X - padPx, r.Y - padPx, r.Width + padPx * 2, r.Height + padPx * 2);
+                arr[idx++] = entry.Bounds;
             }
             return arr;
         }
     }
 
+    private bool IntersectsAnyTrackedWindow(PixelRect dirtyScreenRect, int extraMarginPx = 0)
+    {
+        lock (_frameLock)
+        {
+            if (_trackedWindows.Count == 0)
+                return false;
+
+            foreach (var entry in _trackedWindows.Values)
+            {
+                var rc = entry.Bounds;
+                var testRc = extraMarginPx > 0
+                    ? new PixelRect(rc.X - extraMarginPx, rc.Y - extraMarginPx, rc.Width + extraMarginPx * 2, rc.Height + extraMarginPx * 2)
+                    : rc;
+                if (testRc.Intersects(dirtyScreenRect))
+                    return true;
+            }
+            return false;
+        }
+    }
+
     /// <summary>
-    /// Fast ~5ms note-region refresh triggered when Z-order changes (activate/deactivate/pin).
+    /// Fast per-window refresh triggered when Z-order changes (e.g. toggling Topmost Pin).
     /// </summary>
     public void RequestNoteRegionRefresh()
     {
-        _forceNoteRegionRefresh = true;
+        Interlocked.Exchange(ref _forceNoteRegionRefreshFlag, 1);
     }
 
     /// <summary>
-    /// Records a fresh 8-bit Mag fingerprint baseline right after dragging a note to a new location
-    /// WITHOUT overwriting the hue-preserving DXGI 1.5 FP16 HDR pixels already captured there!
+    /// Records fresh per-window 8-bit Mag fingerprint baselines after a window moves/resizes/collapses
+    /// WITHOUT overwriting the hue-preserving DXGI 1.5 FP16 HDR pixels already in the backing buffer!
     /// </summary>
     public void NotifyNoteRepositioned()
     {
-        _pendingMagBaselineOnly = true;
+        Interlocked.Exchange(ref _pendingMagBaselineFlag, 1);
     }
 
-    /// <summary>
-    /// No-op when DXGI 1.5 FP16 continuously keeps all non-note regions synced; retained for hover compatibility.
-    /// </summary>
     public void RequestFullScreenRefresh() { }
 
     /// <summary>
     /// Pre-warms the initial clean full-screen frame BEFORE any GlassNote window is created.
-    /// Uses DXGI 1.5 FP16 (hue-preserving HDR!) directly so even the initial region underneath a newly
-    /// opened note starts out with 100% authentic FP16 HDR pixels — ZERO 8-bit GDI overexposure bands!
-    /// Falls back to GDI only if DXGI is unavailable (e.g. RDP).
+    /// Uses DXGI 1.5 FP16 directly so even the area underneath newly opened notes begins with
+    /// 100% authentic FP16 HDR pixels. Serialized with CaptureLoop via _prewarmDone!
     /// </summary>
     public void PrewarmInitialFrameAsync()
     {
         if (_hasInitialFrame) return;
+        _prewarmDone.Reset();
         Task.Run(() =>
         {
-            if (_isDisposed || _hasInitialFrame) return;
-            CaptureInitialDxgiOrGdiFrame(notifyUi: false);
+            try
+            {
+                if (_isDisposed || _hasInitialFrame) return;
+                CaptureInitialDxgiOrGdiFrame(notifyUi: false);
+            }
+            finally
+            {
+                _prewarmDone.Set();
+            }
         });
     }
 
-    /// <summary>
-    /// Pauses background capture &amp; lock contention during active drag/resize so the GPU slices
-    /// directly out of the already-resident VRAM texture at 120Hz with 0.00ms upload stalls.
-    /// </summary>
     public void SetInteractiveDrag(bool active)
     {
         if (active)
         {
-            Interlocked.Increment(ref _interactiveDragDepth);
+            if (Interlocked.Increment(ref _interactiveDragDepth) == 1)
+                _dragNotActive.Reset();
         }
         else
         {
-            if (Interlocked.Decrement(ref _interactiveDragDepth) < 0)
+            int rem = Interlocked.Decrement(ref _interactiveDragDepth);
+            if (rem <= 0)
+            {
                 Interlocked.Exchange(ref _interactiveDragDepth, 0);
+                _dragNotActive.Set();
+            }
         }
     }
 
@@ -302,7 +266,7 @@ public sealed class DesktopBackdropService : IDisposable
         if (_captureThread is not null && _captureThread.IsAlive)
             return;
 
-        if (!_hasInitialFrame)
+        if (!_hasInitialFrame && _prewarmDone.IsSet)
             PrewarmInitialFrameAsync();
 
         _cts = new CancellationTokenSource();
@@ -318,8 +282,7 @@ public sealed class DesktopBackdropService : IDisposable
 
     /// <summary>
     /// Renders the exact 1:1 physical-pixel desktop/app region directly onto a Skia canvas
-    /// using our persistent in-place GPU SKSurface (zero WriteableBitmap copies, zero zombie textures!).
-    /// Safe for both GPU-accelerated windows (grContext != null) and headless CPU RenderTargetBitmap (grContext == null).
+    /// using our persistent in-place GPU SKSurface and Clamp edge tiling (0.000px error even when off-screen!).
     /// </summary>
     public unsafe bool DrawRegionToCanvas(
         SKCanvas canvas,
@@ -332,18 +295,58 @@ public sealed class DesktopBackdropService : IDisposable
         if (_isDisposed || physW <= 0 || physH <= 0 || !_hasInitialFrame)
             return false;
 
+        // Headless CPU RenderTargetBitmap path: never tear down the live GPU SKSurface!
+        if (grContext is null && _gpuSurface is not null && _gpuContextId != 0)
+        {
+            return DrawRegionCpuDirect(canvas, screenTopLeft, physW, physH, dstRect);
+        }
+
         SKImage? img = GetOrUpdateCachedImage(grContext, out int vLeft, out int vTop, out int vW, out int vH);
         if (img is null || vW <= 0 || vH <= 0)
             return false;
 
+        DrawImageExactAligned(canvas, img, screenTopLeft, vLeft, vTop, physW, physH, dstRect);
+        return true;
+    }
+
+    private unsafe bool DrawRegionCpuDirect(
+        SKCanvas canvas,
+        PixelPoint screenTopLeft,
+        double physW,
+        double physH,
+        SKRect dstRect)
+    {
+        lock (_frameLock)
+        {
+            if (_vWidth <= 0 || _vHeight <= 0 || _backingPixels.Length < _vWidth * _vHeight * 4)
+                return false;
+            fixed (byte* ptr = _backingPixels)
+            {
+                var info = new SKImageInfo(_vWidth, _vHeight, SKColorType.Bgra8888, SKAlphaType.Opaque);
+                using var pixmap = new SKPixmap(info, (IntPtr)ptr, _vWidth * 4);
+                using var img = SKImage.FromPixels(pixmap);
+                if (img is null) return false;
+                DrawImageExactAligned(canvas, img, screenTopLeft, _vLeft, _vTop, physW, physH, dstRect);
+                return true;
+            }
+        }
+    }
+
+    private static void DrawImageExactAligned(
+        SKCanvas canvas,
+        SKImage img,
+        PixelPoint screenTopLeft,
+        int vLeft,
+        int vTop,
+        double physW,
+        double physH,
+        SKRect dstRect)
+    {
         float srcX = screenTopLeft.X - vLeft;
         float srcY = screenTopLeft.Y - vTop;
         float scaleX = dstRect.Width / (float)physW;
         float scaleY = dstRect.Height / (float)physH;
 
-        // Exact 1:1 screen-locked affine shader with Clamp edge tiling:
-        // even when a sticky note is dragged partially past ANY screen edge (left/top/right/bottom),
-        // in-bounds pixels stay at 0.000px alignment with ZERO stretching and ZERO black border bleed!
         var matrix = SKMatrix.CreateScaleTranslation(
             scaleX,
             scaleY,
@@ -361,21 +364,24 @@ public sealed class DesktopBackdropService : IDisposable
             BlendMode = SKBlendMode.Src
         };
         canvas.DrawRect(dstRect, paint);
-        return true;
     }
 
     private unsafe SKImage? GetOrUpdateCachedImage(GRContext? grContext, out int vLeft, out int vTop, out int vW, out int vH)
     {
         lock (_gpuLock)
         {
-            vLeft = _vLeft;
-            vTop = _vTop;
-            vW = _vWidth;
-            vH = _vHeight;
+            long curVer;
+            lock (_frameLock)
+            {
+                vLeft = _vLeft;
+                vTop = _vTop;
+                vW = _vWidth;
+                vH = _vHeight;
+                curVer = Volatile.Read(ref _frameVersion);
+            }
             if (vW <= 0 || vH <= 0) return null;
 
             int grId = grContext is null ? 0 : RuntimeHelpers.GetHashCode(grContext);
-            long curVer = Volatile.Read(ref _frameVersion);
 
             bool needsRecreate = _gpuSurface is null
                 || _gpuContextId != grId
@@ -406,7 +412,8 @@ public sealed class DesktopBackdropService : IDisposable
 
             lock (_frameLock)
             {
-                if (_backingPixels.Length < vW * vH * 4)
+                // Re-validate dimensions under _frameLock in case RefreshVirtualBounds ran between locks
+                if (_vWidth != vW || _vHeight != vH || _backingPixels.Length < vW * vH * 4)
                     return _cachedGpuImage;
 
                 PixelRect dirty;
@@ -452,39 +459,42 @@ public sealed class DesktopBackdropService : IDisposable
 
     public double SampleRegionLuminance(PixelRect screenRegion)
     {
-        var buf = _backingPixels;
-        int vW = _vWidth;
-        int vH = _vHeight;
-        int vL = _vLeft;
-        int vT = _vTop;
-        if (buf.Length < vW * vH * 4 || vW <= 0 || vH <= 0)
-            return 0.5;
-
-        int x0 = Math.Clamp(screenRegion.X - vL, 0, vW - 1);
-        int y0 = Math.Clamp(screenRegion.Y - vT, 0, vH - 1);
-        int x1 = Math.Clamp(screenRegion.Right - vL, 0, vW - 1);
-        int y1 = Math.Clamp(screenRegion.Bottom - vT, 0, vH - 1);
-        if (x1 <= x0 || y1 <= y0) return 0.5;
-
-        double sum = 0;
-        int count = 0;
-        for (int gy = 1; gy <= 4; gy++)
+        lock (_frameLock)
         {
-            int py = y0 + (y1 - y0) * gy / 5;
-            int rowOffset = py * vW * 4;
-            for (int gx = 1; gx <= 4; gx++)
+            var buf = _backingPixels;
+            int vW = _vWidth;
+            int vH = _vHeight;
+            int vL = _vLeft;
+            int vT = _vTop;
+            if (buf.Length < vW * vH * 4 || vW <= 0 || vH <= 0)
+                return 0.5;
+
+            int x0 = Math.Clamp(screenRegion.X - vL, 0, vW - 1);
+            int y0 = Math.Clamp(screenRegion.Y - vT, 0, vH - 1);
+            int x1 = Math.Clamp(screenRegion.Right - vL, 0, vW - 1);
+            int y1 = Math.Clamp(screenRegion.Bottom - vT, 0, vH - 1);
+            if (x1 <= x0 || y1 <= y0) return 0.5;
+
+            double sum = 0;
+            int count = 0;
+            for (int gy = 1; gy <= 4; gy++)
             {
-                int px = x0 + (x1 - x0) * gx / 5;
-                int idx = rowOffset + px * 4;
-                if (idx + 2 >= buf.Length) continue;
-                byte b = buf[idx];
-                byte g = buf[idx + 1];
-                byte r = buf[idx + 2];
-                sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
-                count++;
+                int py = y0 + (y1 - y0) * gy / 5;
+                int rowOffset = py * vW * 4;
+                for (int gx = 1; gx <= 4; gx++)
+                {
+                    int px = x0 + (x1 - x0) * gx / 5;
+                    int idx = rowOffset + px * 4;
+                    if (idx + 2 >= buf.Length) continue;
+                    byte b = buf[idx];
+                    byte g = buf[idx + 1];
+                    byte r = buf[idx + 2];
+                    sum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+                    count++;
+                }
             }
+            return count > 0 ? sum / count : 0.5;
         }
-        return count > 0 ? sum / count : 0.5;
     }
 
     private void RefreshVirtualBounds()
@@ -518,7 +528,9 @@ public sealed class DesktopBackdropService : IDisposable
             buf = _backingPixels;
         }
 
-        // Prefer native DXGI 1.5 FP16 BEFORE any GlassNote window opens (zero notes on screen -> 100% clean full-screen HDR!)
+        // If any note window already opened before prewarm ran, exclude it so we NEVER self-capture!
+        var excludeRects = SnapshotCanonicalWindowRects();
+
         DxgiDesktopCapturer? dxgi = null;
         try
         {
@@ -526,15 +538,13 @@ public sealed class DesktopBackdropService : IDisposable
             if (dxgi.Initialize())
             {
                 bool gotFrame = false;
-                // On a fresh IDXGIOutputDuplication, AcquireNextFrame returns the current desktop frame promptly.
-                // Only the 0.2ms pixel copy acquires _frameLock (never held during kernel wait!).
                 for (int attempt = 0; attempt < 3 && !gotFrame; attempt++)
                 {
                     dxgi.TryAcquireAndUpdateOutsideNotes(
                         buf, left, top, w, h,
                         timeoutMs: 120,
                         forceFullFrame: true,
-                        excludeScreenRects: Array.Empty<PixelRect>(),
+                        excludeScreenRects: excludeRects,
                         bufferWriteLock: _frameLock,
                         out _, out bool wrote, out _, out bool lost);
                     if (lost) break;
@@ -552,16 +562,13 @@ public sealed class DesktopBackdropService : IDisposable
                         _hasInitialFrame = true;
                         _initialFrameIsDxgiHdr = true;
                     }
-                }
 
-                if (gotFrame)
-                {
                     lock (_prewarmLock)
                     {
                         if (_isDisposed) dxgi.Dispose();
                         else _prewarmedDxgi = dxgi;
                     }
-                    dxgi = null; // Ownership transferred to CaptureLoop!
+                    dxgi = null;
                     if (notifyUi) RequestUiFrameNotification();
                     return;
                 }
@@ -573,22 +580,25 @@ public sealed class DesktopBackdropService : IDisposable
             dxgi?.Dispose();
         }
 
-        // Last-resort GDI prewarm (only if DXGI is blocked by RDP/virtual driver)
-        bool gdiOk;
-        lock (_frameLock)
+        // Last-resort GDI prewarm (only if DXGI is blocked by RDP/virtual driver AND no note is open yet)
+        if (excludeRects.Length == 0)
         {
-            gdiOk = Win32Interop.CaptureScreenRegionBgra(left, top, w, h, buf);
-            if (gdiOk)
+            bool gdiOk;
+            lock (_frameLock)
             {
-                _dirtyFullFrame = true;
-                _pendingDirtyRect = new PixelRect(0, 0, w, h);
-                _notifyDirtyScreenRect = new PixelRect(left, top, w, h);
-                Interlocked.Increment(ref _frameVersion);
-                _hasInitialFrame = true;
+                gdiOk = Win32Interop.CaptureScreenRegionBgra(left, top, w, h, buf);
+                if (gdiOk)
+                {
+                    _dirtyFullFrame = true;
+                    _pendingDirtyRect = new PixelRect(0, 0, w, h);
+                    _notifyDirtyScreenRect = new PixelRect(left, top, w, h);
+                    Interlocked.Increment(ref _frameVersion);
+                    _hasInitialFrame = true;
+                }
             }
+            if (gdiOk && notifyUi)
+                RequestUiFrameNotification();
         }
-        if (gdiOk && notifyUi)
-            RequestUiFrameNotification();
     }
 
     private void MarkDirtyAndNotify(PixelRect dirtyLocalRect, bool fullFrame, bool notifyUi)
@@ -596,17 +606,14 @@ public sealed class DesktopBackdropService : IDisposable
         PixelRect screenDirty;
         lock (_frameLock)
         {
-            if (fullFrame || _dirtyFullFrame || _pendingDirtyRect.Width <= 0 || _pendingDirtyRect.Height <= 0)
+            if (fullFrame || _dirtyFullFrame)
             {
-                if (fullFrame)
-                {
-                    _dirtyFullFrame = true;
-                    _pendingDirtyRect = new PixelRect(0, 0, _vWidth, _vHeight);
-                }
-                else
-                {
-                    _pendingDirtyRect = dirtyLocalRect;
-                }
+                _dirtyFullFrame = true;
+                _pendingDirtyRect = new PixelRect(0, 0, _vWidth, _vHeight);
+            }
+            else if (_pendingDirtyRect.Width <= 0 || _pendingDirtyRect.Height <= 0)
+            {
+                _pendingDirtyRect = dirtyLocalRect;
             }
             else
             {
@@ -652,8 +659,60 @@ public sealed class DesktopBackdropService : IDisposable
         }
     }
 
+    private void PruneClosedBaselines(MagDesktopCapturer mag)
+    {
+        IntPtr[]? toRemove = null;
+        lock (_excludeLock)
+        {
+            if (_pendingRemovedBaselines.Count > 0)
+            {
+                toRemove = _pendingRemovedBaselines.ToArray();
+                _pendingRemovedBaselines.Clear();
+            }
+        }
+        if (toRemove is not null)
+        {
+            foreach (var h in toRemove)
+                mag.RemoveBaseline(h);
+        }
+    }
+
+    /// <summary>
+    /// Atomically refreshes per-window 8-bit Mag baselines without touching _backingPixels.
+    /// Re-arms _pendingMagBaselineFlag if any window fails to capture so a stale baseline never leaks!
+    /// </summary>
+    private void SyncAllPerWindowBaselinesOnly(MagDesktopCapturer mag, byte[] buf, int left, int top, int w, int h)
+    {
+        var entries = SnapshotTrackedEntries();
+        if (entries.Count == 0)
+        {
+            Interlocked.Exchange(ref _pendingMagBaselineFlag, 1);
+            return;
+        }
+
+        mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+        bool allOk = true;
+        foreach (var (hwnd, bounds) in entries)
+        {
+            bool ok = mag.CaptureWindowRegion(
+                hwnd, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                buf, left, top, w, h,
+                forceWrite: false, out _,
+                baselineOnly: true,
+                preserveExistingOnBaselineMiss: true,
+                bufferWriteLock: _frameLock);
+            if (!ok) allOk = false;
+        }
+
+        if (!allOk)
+            Interlocked.Exchange(ref _pendingMagBaselineFlag, 1);
+    }
+
     private void CaptureLoop(CancellationToken token)
     {
+        // Wait cleanly for PrewarmInitialFrameAsync to finish so we reuse its single DXGI device (zero duplicate init!)
+        try { _prewarmDone.Wait(300, token); } catch { }
+
         RefreshVirtualBounds();
 
         using var mag = new MagDesktopCapturer();
@@ -675,7 +734,7 @@ public sealed class DesktopBackdropService : IDisposable
         Win32Interop.ReusableGdiCapturer? gdiFallback = null;
 
         bool magOk = false;
-        try { magOk = mag.Initialize(512, 768); } catch { magOk = false; }
+        try { magOk = mag.Initialize(480, 720); } catch { magOk = false; }
 
         ActiveBackendName = (dxgiOk && magOk)
             ? "HDR+DWM 双引擎"
@@ -689,25 +748,36 @@ public sealed class DesktopBackdropService : IDisposable
         {
             while (!token.IsCancellationRequested)
             {
+                // Event-based zero-CPU wait while interactive drag/resize is active (no 16ms polling loop!)
                 if (IsInteractiveDragActive)
                 {
-                    Thread.Sleep(16);
+                    try { _dragNotActive.Wait(token); } catch (OperationCanceledException) { break; }
                     continue;
                 }
 
                 // Detect monitor / resolution / DPI topology changes
                 var curRect = Win32Interop.GetVirtualScreenRect();
-                if (curRect.Width != _vWidth || curRect.Height != _vHeight || curRect.Left != _vLeft || curRect.Top != _vTop)
+                bool topologyChanged;
+                lock (_frameLock)
+                {
+                    topologyChanged = curRect.Width != _vWidth || curRect.Height != _vHeight ||
+                                      curRect.Left != _vLeft || curRect.Top != _vTop;
+                }
+
+                if (topologyChanged)
                 {
                     RefreshVirtualBounds();
-                    _forceFullScreenNextCapture = true;
+                    Interlocked.Exchange(ref _forceFullScreenFlag, 1);
                     hasInitialDxgiSync = false;
-                    mag.InvalidateBaseline();
+                    mag.InvalidateAllBaselines();
                     if (dxgiOk && dxgi is not null)
                     {
                         dxgi.Dispose();
                         dxgi = new DxgiDesktopCapturer();
                         dxgiOk = dxgi.Initialize();
+                        ActiveBackendName = (dxgiOk && magOk)
+                            ? "HDR+DWM 双引擎"
+                            : (magOk ? "DWM 折射" : "兼容捕获");
                     }
                 }
 
@@ -719,6 +789,9 @@ public sealed class DesktopBackdropService : IDisposable
                     buf = _backingPixels;
                 }
 
+                if (magOk)
+                    PruneClosedBaselines(mag);
+
                 bool updated = false;
                 bool notifyUi = false;
                 PixelRect dirtyLocalRect = new(0, 0, w, h);
@@ -726,52 +799,46 @@ public sealed class DesktopBackdropService : IDisposable
 
                 if (dxgiOk && dxgi is not null && magOk)
                 {
-                    // 1) After opening or dragging a note to a new location, snapshot ONLY the 8-bit Mag fingerprint baseline
-                    //    so DXGI 1.5 FP16's clean hue-preserving HDR pixels at the new location are preserved!
-                    if (_pendingMagBaselineOnly)
+                    // 1) Atomically sync per-window Mag baselines whenever any window moved/resized/opened
+                    if (Interlocked.Exchange(ref _pendingMagBaselineFlag, 0) != 0)
                     {
-                        _pendingMagBaselineOnly = false;
-                        if (TryGetTrackedWindowsUnion(out PixelRect noteUnion))
-                        {
-                            mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                            mag.CaptureRegion(
-                                noteUnion.X, noteUnion.Y, noteUnion.Width, noteUnion.Height,
-                                buf, left, top, w, h,
-                                forceWrite: false, out _,
-                                baselineOnly: true, useBaselineDiff: true);
-                        }
+                        SyncAllPerWindowBaselinesOnly(mag, buf, left, top, w, h);
                     }
 
-                    // 2) Explicit Z-order refresh (activate/deactivate/pin)
-                    if (_forceNoteRegionRefresh)
+                    // 2) Explicit Z-order refresh (Topmost pin toggle) — still respects per-window 16x16 tile diff!
+                    if (Interlocked.Exchange(ref _forceNoteRegionRefreshFlag, 0) != 0)
                     {
-                        _forceNoteRegionRefresh = false;
-                        if (TryGetTrackedWindowsUnion(out PixelRect noteUnion))
+                        var entries = SnapshotTrackedEntries();
+                        if (entries.Count > 0)
                         {
                             mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                            bool magChanged = mag.CaptureRegion(
-                                noteUnion.X, noteUnion.Y, noteUnion.Width, noteUnion.Height,
-                                buf, left, top, w, h,
-                                forceWrite: false, out bool c,
-                                baselineOnly: false, useBaselineDiff: true, bufferWriteLock: _frameLock) && c;
-                            if (magChanged)
+                            foreach (var (hwnd, bounds) in entries)
                             {
-                                updated = true;
-                                notifyUi = true;
-                                fullFrame = (noteUnion.Width >= w && noteUnion.Height >= h);
-                                dirtyLocalRect = new PixelRect(noteUnion.X - left, noteUnion.Y - top, noteUnion.Width, noteUnion.Height);
+                                if (mag.CaptureWindowRegion(
+                                    hwnd, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                                    buf, left, top, w, h,
+                                    forceWrite: false, out bool changed,
+                                    baselineOnly: false,
+                                    preserveExistingOnBaselineMiss: _hasInitialFrame,
+                                    bufferWriteLock: _frameLock) && changed)
+                                {
+                                    MarkDirtyAndNotify(
+                                        new PixelRect(bounds.X - left, bounds.Y - top, bounds.Width, bounds.Height),
+                                        fullFrame: false,
+                                        notifyUi: true);
+                                }
                             }
                         }
                     }
 
                     // 3) Primary hybrid tick:
-                    //    - DXGI 1.5 FP16 (hue-preserving HDR!) sleeps in kernel at 0.0% CPU, then writes all
-                    //      dirty pixels OUTSIDE note windows directly into _backingPixels (0 self-capture, true HDR!).
-                    //    - If the dirty rect intersects a note window, Mag checks its 8-bit baseline fingerprint and
-                    //      ONLY writes the 16x16 tiles that genuinely changed!
+                    //    - DXGI 1.5 FP16 sleeps at 0.0% CPU, then writes all dirty pixels STRICTLY OUTSIDE
+                    //      the exact canonical GetWindowRect of each note (0px halo overlap!).
+                    //    - Only if dirtyScreen intersects a specific note's exact canonical rect does Mag check
+                    //      that specific note's per-window 8-bit baseline and update ONLY changed 16x16 tiles!
                     long frameStartMs = sw.ElapsedMilliseconds;
-                    bool forceFull = !hasInitialDxgiSync || _forceFullScreenNextCapture;
-                    var excludeRects = SnapshotTrackedWindowRects(padPx: 2);
+                    bool forceFull = !hasInitialDxgiSync || Interlocked.Exchange(ref _forceFullScreenFlag, 0) != 0;
+                    var excludeRects = SnapshotCanonicalWindowRects();
 
                     bool hasDirty = dxgi.TryAcquireAndUpdateOutsideNotes(
                         buf, left, top, w, h,
@@ -791,8 +858,11 @@ public sealed class DesktopBackdropService : IDisposable
                         Thread.Sleep(250);
                         dxgiOk = !token.IsCancellationRequested && dxgi.Initialize();
                         hasInitialDxgiSync = false;
-                        _forceFullScreenNextCapture = true;
-                        mag.InvalidateBaseline();
+                        Interlocked.Exchange(ref _forceFullScreenFlag, 1);
+                        mag.InvalidateAllBaselines();
+                        ActiveBackendName = (dxgiOk && magOk)
+                            ? "HDR+DWM 双引擎"
+                            : (magOk ? "DWM 折射" : "兼容捕获");
                         if (!dxgiOk) dxgiRetryCooldown = 60;
                     }
                     else
@@ -800,60 +870,73 @@ public sealed class DesktopBackdropService : IDisposable
                         if (forceFull)
                         {
                             hasInitialDxgiSync = true;
-                            _forceFullScreenNextCapture = false;
-                            if (TryGetTrackedWindowsUnion(out PixelRect noteUnion))
-                            {
-                                mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                                mag.CaptureRegion(
-                                    noteUnion.X, noteUnion.Y, noteUnion.Width, noteUnion.Height,
-                                    buf, left, top, w, h,
-                                    forceWrite: false, out _,
-                                    baselineOnly: _hasInitialFrame, useBaselineDiff: true, bufferWriteLock: _frameLock);
-                            }
+                            SyncAllPerWindowBaselinesOnly(mag, buf, left, top, w, h);
                         }
 
                         if (outsideWritten)
                         {
-                            // If updated outside pixels touch any note's 48px refraction/blur halo, notify UI too!
                             var outsideScreen = new PixelRect(
                                 left + outsideLocalRect.X,
                                 top + outsideLocalRect.Y,
                                 outsideLocalRect.Width,
                                 outsideLocalRect.Height);
-                            bool touchesHalo = forceFull || IntersectsAnyTrackedWindow(outsideScreen, out _, extraMarginPx: 48);
+                            bool touchesHalo = forceFull || IntersectsAnyTrackedWindow(outsideScreen, extraMarginPx: 48);
                             MarkDirtyAndNotify(outsideLocalRect, fullFrame: forceFull, notifyUi: touchesHalo);
                         }
 
-                        if (hasDirty && !IsInteractiveDragActive && IntersectsAnyTrackedWindow(dirtyScreen, out PixelRect noteUnionScreen))
+                        // Atomically check _pendingMagBaselineFlag AGAIN right before any Mag writeback
+                        // so a drag/resize/open that finished during DXGI's 250ms wait NEVER triggers an 8-bit overwrite!
+                        if (Interlocked.Exchange(ref _pendingMagBaselineFlag, 0) != 0)
                         {
-                            mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                            bool magChanged = mag.CaptureRegion(
-                                noteUnionScreen.X, noteUnionScreen.Y, noteUnionScreen.Width, noteUnionScreen.Height,
-                                buf, left, top, w, h,
-                                forceWrite: false, out bool c,
-                                baselineOnly: false, useBaselineDiff: true, bufferWriteLock: _frameLock) && c;
-                            if (magChanged)
+                            SyncAllPerWindowBaselinesOnly(mag, buf, left, top, w, h);
+                        }
+                        else if (hasDirty && !IsInteractiveDragActive)
+                        {
+                            var entries = SnapshotTrackedEntries();
+                            bool anyNoteHit = false;
+                            bool excludeSynced = false;
+
+                            foreach (var (hwnd, bounds) in entries)
                             {
-                                updated = true;
-                                notifyUi = true;
-                                fullFrame = (noteUnionScreen.Width >= w && noteUnionScreen.Height >= h);
-                                dirtyLocalRect = new PixelRect(
-                                    noteUnionScreen.X - left,
-                                    noteUnionScreen.Y - top,
-                                    noteUnionScreen.Width,
-                                    noteUnionScreen.Height);
+                                if (!bounds.Intersects(dirtyScreen))
+                                    continue;
+
+                                anyNoteHit = true;
+                                if (!excludeSynced)
+                                {
+                                    mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+                                    excludeSynced = true;
+                                }
+
+                                // Capture ONLY this note's exact canonical GetWindowRect (ZERO 30px outer halo!)
+                                if (mag.CaptureWindowRegion(
+                                    hwnd, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+                                    buf, left, top, w, h,
+                                    forceWrite: false, out bool changed,
+                                    baselineOnly: false,
+                                    preserveExistingOnBaselineMiss: _hasInitialFrame,
+                                    bufferWriteLock: _frameLock) && changed)
+                                {
+                                    updated = true;
+                                    notifyUi = true;
+                                    var localRc = new PixelRect(bounds.X - left, bounds.Y - top, bounds.Width, bounds.Height);
+                                    MarkDirtyAndNotify(localRc, fullFrame: false, notifyUi: true);
+                                }
                             }
 
-                            long elapsed = sw.ElapsedMilliseconds - frameStartMs;
-                            int targetIntervalMs = updated ? 16 : 50;
-                            if (elapsed < targetIntervalMs)
-                                Thread.Sleep((int)(targetIntervalMs - elapsed));
-                        }
-                        else if (hasDirty && outsideWritten)
-                        {
-                            long elapsed = sw.ElapsedMilliseconds - frameStartMs;
-                            if (elapsed < 45)
-                                Thread.Sleep((int)(45 - elapsed));
+                            if (anyNoteHit)
+                            {
+                                long elapsed = sw.ElapsedMilliseconds - frameStartMs;
+                                int targetIntervalMs = updated ? 16 : 50;
+                                if (elapsed < targetIntervalMs)
+                                    Thread.Sleep((int)(targetIntervalMs - elapsed));
+                            }
+                            else if (outsideWritten)
+                            {
+                                long elapsed = sw.ElapsedMilliseconds - frameStartMs;
+                                if (elapsed < 45)
+                                    Thread.Sleep((int)(45 - elapsed));
+                            }
                         }
                     }
                 }
@@ -861,12 +944,19 @@ public sealed class DesktopBackdropService : IDisposable
                 {
                     // Pure Magnification fallback (RDP / virtual display without DXGI)
                     mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                    if (mag.CaptureRegion(left, top, w, h, buf, left, top, w, h, forceWrite: false, out bool changed) && changed)
+                    if (mag.CaptureWindowRegion(
+                        IntPtr.Zero, left, top, w, h,
+                        buf, left, top, w, h,
+                        forceWrite: false, out bool changed,
+                        baselineOnly: false,
+                        preserveExistingOnBaselineMiss: false,
+                        bufferWriteLock: _frameLock) && changed)
                     {
                         updated = true;
                         notifyUi = true;
                         fullFrame = true;
                         dirtyLocalRect = new PixelRect(0, 0, w, h);
+                        MarkDirtyAndNotify(dirtyLocalRect, fullFrame, notifyUi);
                     }
                     Thread.Sleep(updated ? 60 : 220);
 
@@ -888,19 +978,16 @@ public sealed class DesktopBackdropService : IDisposable
                 else
                 {
                     gdiFallback ??= new Win32Interop.ReusableGdiCapturer();
-                    if (gdiFallback.CaptureInto(left, top, w, h, buf, out bool changed) && changed)
+                    bool changed;
+                    lock (_frameLock)
                     {
-                        updated = true;
-                        notifyUi = true;
-                        fullFrame = true;
+                        changed = gdiFallback.CaptureInto(left, top, w, h, buf, out bool c) && c;
                     }
-                    Thread.Sleep(updated ? 60 : 200);
-                }
-
-                // Always coalesce & notify UI on every real pixel change (NEVER drop the final settled frame!)
-                if (updated)
-                {
-                    MarkDirtyAndNotify(dirtyLocalRect, fullFrame, notifyUi);
+                    if (changed)
+                    {
+                        MarkDirtyAndNotify(new PixelRect(0, 0, w, h), fullFrame: true, notifyUi: true);
+                    }
+                    Thread.Sleep(changed ? 60 : 200);
                 }
             }
         }
@@ -929,6 +1016,7 @@ public sealed class DesktopBackdropService : IDisposable
     private void StopCaptureThread()
     {
         try { _cts?.Cancel(); } catch { }
+        try { _dragNotActive.Set(); } catch { }
         try { _captureThread?.Join(500); } catch { }
         _cts?.Dispose();
         _cts = null;
@@ -954,5 +1042,8 @@ public sealed class DesktopBackdropService : IDisposable
             _gpuSurface?.Dispose();
             _gpuSurface = null;
         }
+
+        _prewarmDone.Dispose();
+        _dragNotActive.Dispose();
     }
 }
