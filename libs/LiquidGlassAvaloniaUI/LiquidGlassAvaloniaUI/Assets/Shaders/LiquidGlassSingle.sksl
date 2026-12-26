@@ -46,9 +46,8 @@ uniform int u_contourCount;
 uniform float4 u_contourPoints[128];
 
 const float PI = 3.14159265359;
-const float N_R = 1.0 - 0.02;
-const float N_G = 1.0;
-const float N_B = 1.0 + 0.02;
+// Normal Cauchy 3-wavelength optical glass dispersion is evaluated directly via Snell's law in main()
+// (nR < nG < nB, so shorter-wavelength blue bends more inward than red).
 
 float safeAsin(float x) {
     return asin(clamp(x, -1.0, 1.0));
@@ -115,29 +114,36 @@ float2 transitionTangent(float t, float4 k) {
     return float2(6.0 * k.x * (1.0 - t) + 3.0 * k.y * t * t, 3.0 * k.z * t * t);
 }
 
-float2 transitionDistance(float2 p, float4 k) {
+float2 unitOutward(float2 off, float d2, float sgnVal, float2 fallback) {
+    if (d2 > 1e-12) {
+        return off * (inversesqrt(d2) * (sgnVal < 0.0 ? -1.0 : 1.0));
+    }
+    return fallback;
+}
+
+float4 transitionDistanceWithGrad(float2 p, float4 k) {
     float2 endPt = float2(3.0 * k.x + k.y, k.z);
     float low = 0.0;
     float high = 1.0;
-    float t = 0.5;
+    float t = 0.0;
     float best = 1e30;
     float2 previous = float2(0.0);
-    for (int i = 0; i < 4; i++) {
-        float from = float(i) * 0.25;
-        float2 nextPoint = transitionPosition(from + 0.25, k);
+    for (int i = 0; i < 8; i++) {
+        float from = float(i) * 0.125;
+        float2 nextPoint = transitionPosition(from + 0.125, k);
         float2 edge = nextPoint - previous;
         float along = clamp(dot(p - previous, edge) / max(dot(edge, edge), 1e-12), 0.0, 1.0);
         float2 delta = p - mix(previous, nextPoint, along);
         float dist2 = dot(delta, delta);
         if (dist2 < best) {
             best = dist2;
-            t = from + along * 0.25;
-            low = max(0.0, from - 0.25);
-            high = min(1.0, from + 0.5);
+            t = from + along * 0.125;
+            low = max(0.0, from - 0.125);
+            high = min(1.0, from + 0.25);
         }
         previous = nextPoint;
     }
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 8; i++) {
         float2 offset = transitionPosition(t, k) - p;
         float2 tangent = transitionTangent(t, k);
         float f = dot(offset, tangent);
@@ -146,41 +152,89 @@ float2 transitionDistance(float2 p, float4 k) {
         float2 second = float2(-6.0 * k.x + 6.0 * k.y * t, 6.0 * k.z * t);
         float deriv = dot(tangent, tangent) + dot(offset, second);
         float next = t - f / max(deriv, 1e-8);
+        if (abs(next - t) < 5e-7) break;
         if (next <= low || next >= high || deriv <= 0.0) next = 0.5 * (low + high);
         t = next;
     }
     float2 offset2 = p - transitionPosition(t, k);
     float2 tangent2 = transitionTangent(t, k);
-    float2 result = float2(dot(offset2, offset2), dot(offset2, float2(tangent2.y, -tangent2.x)));
-    if (dot(p, p) < result.x) result = float2(dot(p, p), -p.y);
-    float2 endOffset = p - endPt;
-    if (dot(endOffset, endOffset) < result.x) {
-        result = float2(dot(endOffset, endOffset), dot(endOffset, float2(k.z, -k.y)));
+    float dist2 = dot(offset2, offset2);
+    float sgnVal = dot(offset2, float2(tangent2.y, -tangent2.x));
+    float2 winOff = offset2;
+    float2 winFallback = float2(tangent2.y, -tangent2.x);
+
+    float p2 = dot(p, p);
+    if (p2 < dist2) {
+        dist2 = p2;
+        sgnVal = -p.y;
+        winOff = p;
+        winFallback = float2(0.0, -1.0);
     }
-    return result;
+    float2 endOffset = p - endPt;
+    float end2 = dot(endOffset, endOffset);
+    if (end2 < dist2) {
+        dist2 = end2;
+        sgnVal = dot(endOffset, float2(k.z, -k.y));
+        winOff = endOffset;
+        winFallback = float2(k.z, -k.y);
+    }
+
+    float2 nQuery;
+    if (dist2 > 1e-12) {
+        float inv = inversesqrt(dist2) * (sgnVal < 0.0 ? -1.0 : 1.0);
+        nQuery = winOff * inv;
+    } else {
+        float fl = max(length(winFallback), 1e-8);
+        nQuery = winFallback / fl;
+    }
+    return float4(dist2, sgnVal, nQuery.x, nQuery.y);
 }
 
-float evalShapeSDF(float2 p) {
+float3 evalShapeSDFWithGrad(float2 p) {
     float2 local = p - u_center;
     if (u_isCircle > 0.5) {
-        return length(local) - u_radius;
+        float len = length(local);
+        float2 n = len > 1e-6 ? local / len : float2(0.0, 1.0);
+        return float3(len - u_radius, n);
     }
+    float2 sgn = float2(local.x >= 0.0 ? 1.0 : -1.0, local.y >= 0.0 ? 1.0 : -1.0);
     float2 q = abs(local);
     float2 halfSize = u_halfSize;
     float radius = u_radius;
     if (radius < 1e-6) {
         float2 d = q - halfSize;
-        return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+        float dist = min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+        float2 n;
+        if (d.x > 0.0 && d.y > 0.0) {
+            n = d / max(length(d), 1e-6);
+        } else if (d.x > d.y) {
+            n = float2(1.0, 0.0);
+        } else {
+            n = float2(0.0, 1.0);
+        }
+        return float3(dist, n * sgn);
     }
     q /= radius;
     halfSize /= radius;
     float4 top = u_cornerHorizontal;
     float4 side = u_cornerVertical;
     float2 start = max(halfSize - float2(1.0) - float2(top.w, side.w), float2(0.0));
+
     float2 topOffset = q - float2(clamp(q.x, 0.0, start.x), halfSize.y);
     float2 nearest = float2(dot(topOffset, topOffset), topOffset.y);
+    float2 bestN = unitOutward(topOffset, nearest.x, nearest.y, float2(0.0, 1.0));
+
     float2 sideOffset = q - float2(halfSize.x, clamp(q.y, 0.0, start.y));
-    if (dot(sideOffset, sideOffset) < nearest.x) nearest = float2(dot(sideOffset, sideOffset), sideOffset.x);
+    float sideDist2 = dot(sideOffset, sideOffset);
+    float2 sideN = unitOutward(sideOffset, sideDist2, sideOffset.x, float2(1.0, 0.0));
+    float tieEps = 1e-5 * max(nearest.x, 1e-4);
+    if (sideDist2 < nearest.x - tieEps) {
+        nearest = float2(sideDist2, sideOffset.x);
+        bestN = sideN;
+    } else if (abs(sideDist2 - nearest.x) <= tieEps) {
+        float2 avgN = bestN + sideN;
+        bestN = dot(avgN, avgN) > 1e-12 ? normalize(avgN) : bestN;
+    }
 
     float2 radial = q - (halfSize - float2(1.0));
     float2 sideNormal = float2(1.0, 0.0);
@@ -195,15 +249,31 @@ float evalShapeSDF(float2 p) {
         : (dot(radial, sideNormal) >= dot(radial, topNormal) ? sideNormal : topNormal);
     float2 circleOffset = radial - circlePoint;
     float2 circleCandidate = float2(dot(circleOffset, circleOffset), dot(circleOffset, circlePoint));
-    if (circleCandidate.x < nearest.x) nearest = circleCandidate;
+    float2 circleN = unitOutward(circleOffset, circleCandidate.x, circleCandidate.y, circlePoint);
+    tieEps = 1e-5 * max(nearest.x, 1e-4);
+    if (circleCandidate.x < nearest.x - tieEps) {
+        nearest = circleCandidate;
+        bestN = circleN;
+    } else if (abs(circleCandidate.x - nearest.x) <= tieEps) {
+        float2 avgN = bestN + circleN;
+        bestN = dot(avgN, avgN) > 1e-12 ? normalize(avgN) : bestN;
+    }
 
     if (top.z > 0.0) {
         float2 query = float2(q.x - start.x, halfSize.y - q.y);
         float2 extent = float2(3.0 * top.x + top.y, top.z);
         float2 boxOffset = max(max(-query, query - extent), float2(0.0));
         if (dot(boxOffset, boxOffset) < nearest.x) {
-            float2 candidate = transitionDistance(query, top);
-            if (candidate.x < nearest.x) nearest = candidate;
+            float4 candidate = transitionDistanceWithGrad(query, top);
+            float2 candN = float2(candidate.z, -candidate.w);
+            tieEps = 1e-5 * max(nearest.x, 1e-4);
+            if (candidate.x < nearest.x - tieEps) {
+                nearest = candidate.xy;
+                bestN = candN;
+            } else if (abs(candidate.x - nearest.x) <= tieEps) {
+                float2 avgN = bestN + candN;
+                bestN = dot(avgN, avgN) > 1e-12 ? normalize(avgN) : bestN;
+            }
         }
     }
     if (side.z > 0.0) {
@@ -211,11 +281,19 @@ float evalShapeSDF(float2 p) {
         float2 extent = float2(3.0 * side.x + side.y, side.z);
         float2 boxOffset = max(max(-query, query - extent), float2(0.0));
         if (dot(boxOffset, boxOffset) < nearest.x) {
-            float2 candidate = transitionDistance(query, side);
-            if (candidate.x < nearest.x) nearest = candidate;
+            float4 candidate = transitionDistanceWithGrad(query, side);
+            float2 candN = float2(-candidate.w, candidate.z);
+            tieEps = 1e-5 * max(nearest.x, 1e-4);
+            if (candidate.x < nearest.x - tieEps) {
+                nearest = candidate.xy;
+                bestN = candN;
+            } else if (abs(candidate.x - nearest.x) <= tieEps) {
+                float2 avgN = bestN + candN;
+                bestN = dot(avgN, avgN) > 1e-12 ? normalize(avgN) : bestN;
+            }
         }
     }
-    return sqrt(max(nearest.x, 0.0)) * (nearest.y < 0.0 ? -1.0 : 1.0) * radius;
+    return float3(sqrt(max(nearest.x, 0.0)) * (nearest.y < 0.0 ? -1.0 : 1.0) * radius, bestN * sgn);
 }
 
 float vec2ToAngle(float2 v) {
@@ -267,12 +345,7 @@ float3 unpremulRgb(half4 c) {
     return clamp(float3(c.rgb) / a, 0.0, 1.0);
 }
 
-float3 getTextureDispersion(float2 coord, float mixRate, float2 offsetDip, float factor) {
-    bool useDisp = (factor > 0.001) && (dot(offsetDip, offsetDip) > 1e-6);
-    float2 offR = useDisp ? offsetDip * (1.0 - (N_R - 1.0) * factor) : offsetDip;
-    float2 offG = offsetDip;
-    float2 offB = useDisp ? offsetDip * (1.0 - (N_B - 1.0) * factor) : offsetDip;
-
+float3 getTextureDispersion(float2 coord, float mixRate, float2 offR, float2 offG, float2 offB, bool useDisp) {
     float3 blurRgb;
     if (useDisp) {
         blurRgb = float3(
@@ -302,7 +375,8 @@ float3 getTextureDispersion(float2 coord, float mixRate, float2 offsetDip, float
 }
 
 half4 main(float2 coord) {
-    float dDip = evalShapeSDF(coord);
+    float3 sdfGrad = evalShapeSDFWithGrad(coord);
+    float dDip = sdfGrad.x;
     float aaHalf = max(0.75 / max(u_dpr, 1.0), 0.5);
 
     // Completely outside silhouette + AA fringe: transparent so live canvas + cast shadow show through untouched.
@@ -312,11 +386,15 @@ half4 main(float2 coord) {
 
     float nmerged = -dDip; // positive inward depth in DIPs
     float edgeFactor = 0.0;
+    float sinI = 0.0;
+    float thetaI = 0.0;
+    float nG = max(u_refFactor, 1.001);
     if (u_refThickness > 1e-4 && nmerged < u_refThickness) {
         float x_R_ratio = 1.0 - nmerged / u_refThickness;
-        float thetaI = safeAsin(x_R_ratio * x_R_ratio);
-        float thetaT = safeAsin(sin(thetaI) / max(u_refFactor, 1.001));
-        edgeFactor = -tan(thetaT - thetaI);
+        sinI = clamp(x_R_ratio * x_R_ratio, 0.0, 1.0);
+        thetaI = safeAsin(sinI);
+        float thetaTG = safeAsin(sinI / nG);
+        edgeFactor = -tan(thetaTG - thetaI);
     }
 
     // Fast path for flat interior beyond refraction/rim band (1 texture fetch, zero SDF gradient calls!)
@@ -327,23 +405,8 @@ half4 main(float2 coord) {
         return half4(half3(flatRgb), 1.0);
     }
 
-    // Exact O(1) analytical inward bevel gradient (1x evalShapeSDF instead of 3-5x -> 3x faster HLSL compile!)
-    float2 localPos = coord - u_center;
-    float2 gradSkia;
-    if (u_isCircle > 0.5) {
-        gradSkia = localPos / max(length(localPos), 1e-6);
-    } else {
-        float2 inner = max(u_halfSize - float2(u_radius), float2(0.0));
-        float2 q = abs(localPos) - inner;
-        float2 sgn = float2(localPos.x >= 0.0 ? 1.0 : -1.0, localPos.y >= 0.0 ? 1.0 : -1.0);
-        if (q.x > 0.0 && q.y > 0.0) {
-            gradSkia = (q / max(length(q), 1e-6)) * sgn;
-        } else if (q.x > q.y) {
-            gradSkia = float2(sgn.x, 0.0);
-        } else {
-            gradSkia = float2(0.0, sgn.y);
-        }
-    }
+    // Exact analytical unit outward gradient from single-pass evalShapeSDFWithGrad (0 redundant SDF calls!)
+    float2 gradSkia = sdfGrad.yz;
     float sdfGradLen = max(length(gradSkia), 1e-6);
 
     // WebGL-oriented normal (Y UP) so glareAngle & darkEdge match liquid-glass-studio identically
@@ -391,12 +454,27 @@ half4 main(float2 coord) {
         outRgb = mix(outRgb, u_tint.rgb, u_tint.a * 0.8);
     } else {
         float edgeH = clamp(nmerged / max(u_refThickness, 1e-4), 0.0, 1.0);
-        float2 refOffsetDip = -gradSkia * edgeFactor * u_refDistance * 1414.213562;
+        float2 baseDir = -gradSkia * (u_refDistance * 1414.213562);
+        float2 offG = baseDir * edgeFactor;
+        float2 offR = offG;
+        float2 offB = offG;
+        bool useDisp = (u_refDispersion > 0.001) && (dot(offG, offG) > 1e-6);
+        if (useDisp) {
+            // Normal Cauchy optical glass dispersion (λ_C=656nm, λ_d=588nm, λ_F=486nm):
+            // shorter-wavelength blue has higher refractive index (nB > nG > nR) and bends MORE inward than red.
+            float dn = 0.006 * u_refDispersion;
+            float nR = max(nG - dn * 0.35, 1.005);
+            float nB = nG + dn * 0.65;
+            float edgeFactorR = -tan(safeAsin(sinI / nR) - thetaI);
+            float edgeFactorB = -tan(safeAsin(sinI / nB) - thetaI);
+            offR = baseDir * edgeFactorR;
+            offB = baseDir * edgeFactorB;
+        }
         float3 blurredPixel = getTextureDispersion(
             coord,
             u_blurEdge > 0 ? 1.0 : edgeH,
-            refOffsetDip,
-            u_refDispersion
+            offR, offG, offB,
+            useDisp
         );
 
         // Basic tint
