@@ -291,8 +291,10 @@ public sealed class DesktopBackdropService : IDisposable
                 || _gpuWidth != vW
                 || _gpuHeight != vH;
 
-            // Fast path during interactive drag or static desktop: 0 locks, 0 uploads, 0 allocations!
-            if (!needsRecreate && _cachedGpuImage is not null && (_uploadedVersion == curVer || IsInteractiveDragActive))
+            // Fast path when GPU texture is already caught up with the latest CPU backing version: 0 locks, 0 uploads!
+            // NOTE: Never skip an already-pending dirty upload on Drag Frame #1, otherwise off-window changes
+            // accumulated while stationary wouldn't be synced to VRAM when dragging into a new screen region!
+            if (!needsRecreate && _cachedGpuImage is not null && _uploadedVersion == curVer)
                 return _cachedGpuImage;
 
             if (needsRecreate)
@@ -541,6 +543,8 @@ public sealed class DesktopBackdropService : IDisposable
                 if (curRect.Width != _vWidth || curRect.Height != _vHeight || curRect.Left != _vLeft || curRect.Top != _vTop)
                 {
                     RefreshVirtualBounds();
+                    CaptureInitialGdiFrame(notifyUi: false);
+                    _forceFullScreenNextCapture = true;
                     if (useDxgi && dxgi is not null)
                     {
                         dxgi.Dispose();
@@ -567,17 +571,16 @@ public sealed class DesktopBackdropService : IDisposable
                 if (useDxgi && dxgi is not null)
                 {
                     long frameStartMs = sw.ElapsedMilliseconds;
-                    // Periodically sync full desktop (every 1.5s) so dragging anywhere has fresh pixels;
-                    // in between, clip captures strictly to open GlassNote window bounds (7-12x less work!)
-                    bool wantFull = _forceFullScreenNextCapture || (frameStartMs - lastFullSyncMs >= 1500);
-                    PixelRect? clip = (!wantFull && TryGetTrackedWindowsUnion(out var unionRc)) ? unionRc : null;
+                    bool forceFull = _forceFullScreenNextCapture;
 
                     // Event-driven kernel wait (250ms timeout -> 0.0% CPU when desktop is idle!)
-                    updated = dxgi.TryCaptureUpdates(buf, left, top, w, h, 250, clip, out dirtyRect, out bool accessLost);
+                    // Lossless incremental capture: NEVER drops out-of-window dirty rects!
+                    updated = dxgi.TryCaptureUpdates(buf, left, top, w, h, 250, forceFull, out dirtyRect, out bool accessLost);
 
-                    if (updated && clip is null)
+                    if (updated && forceFull)
                     {
                         _forceFullScreenNextCapture = false;
+                        fullFrame = true;
                         lastFullSyncMs = sw.ElapsedMilliseconds;
                     }
 
@@ -596,6 +599,7 @@ public sealed class DesktopBackdropService : IDisposable
                         if (useDxgi)
                         {
                             CaptureInitialGdiFrame();
+                            _forceFullScreenNextCapture = true;
                         }
                         else
                         {
@@ -604,9 +608,12 @@ public sealed class DesktopBackdropService : IDisposable
                     }
                     else
                     {
-                        // Smooth ~14 Hz behind 26px heavy blur (imperceptible vs 25 Hz, cuts CPU/GPU in half!)
+                        // Adaptive pacing: ~16 Hz when pixels behind a note animate, ~9 Hz when animations are outside notes!
+                        // DXGI coalesces all dirty rects in kernel between polls -> 0 dropped pixels + minimal CPU!
                         long elapsed = sw.ElapsedMilliseconds - frameStartMs;
-                        int targetIntervalMs = updated ? 68 : 80;
+                        bool behindNote = updated && IntersectsAnyTrackedWindow(
+                            new PixelRect(left + dirtyRect.X, top + dirtyRect.Y, dirtyRect.Width, dirtyRect.Height));
+                        int targetIntervalMs = behindNote ? 60 : (updated ? 110 : 80);
                         if (elapsed < targetIntervalMs)
                             Thread.Sleep((int)(targetIntervalMs - elapsed));
                     }

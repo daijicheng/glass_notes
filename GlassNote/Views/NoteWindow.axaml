@@ -35,11 +35,16 @@
                                       Background="Transparent">
                 <Grid x:Name="NoteInnerGrid" Background="Transparent">
 
-                    <!-- Scrollable Smart Block Editor (strictly symmetric 20px left/right text margin) -->
+                    <!-- Scrollable Smart Block Editor: smoothly breathes between 22 DIP top (silent idle) and 48 DIP top (hover chrome) -->
                     <ScrollViewer x:Name="ContentScroll"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
-                                  Margin="0,42,3,58">
+                                  Margin="0,16,3,18">
+                        <ScrollViewer.Transitions>
+                            <Transitions>
+                                <ThicknessTransition Property="Margin" Duration="0:0:0.22" Easing="CubicEaseOut"/>
+                            </Transitions>
+                        </ScrollViewer.Transitions>
                         <StackPanel x:Name="BlocksHost"
                                     Margin="20,6,17,12"
                                     Spacing="7"/>
@@ -55,70 +60,80 @@
                             PointerMoved="OnDragHeaderPointerMoved"
                             PointerReleased="OnDragHeaderPointerReleased"
                             PointerCaptureLost="OnDragHeaderPointerCaptureLost">
-                        <!-- Hover Chrome: single-cell overlay guarantees DragHandlePill is strictly centered to the entire card (0.0px error!) -->
-                        <Grid x:Name="TopChromeBar"
-                              Margin="14,10,14,0"
-                              Height="26"
-                              VerticalAlignment="Top"
-                              Opacity="0">
-                            <Grid.Transitions>
-                                <Transitions>
-                                    <DoubleTransition Property="Opacity" Duration="0:0:0.22"/>
-                                </Transitions>
-                            </Grid.Transitions>
-
-                            <!-- Left: New Note (+) & All Notes Drawer -->
-                            <StackPanel x:Name="TopLeftButtons"
-                                        HorizontalAlignment="Left"
-                                        Orientation="Horizontal"
-                                        Spacing="6"
-                                        VerticalAlignment="Center">
-                                <Button x:Name="BtnNewNote"
-                                        Width="26" Height="26"
-                                        Padding="0"
-                                        CornerRadius="13"
-                                        Cursor="Hand"
-                                        ToolTip.Tip="新建便签 (Alt+Shift+N)"
-                                        Click="OnNewNoteClick">
-                                    <Viewbox Width="12" Height="12">
-                                        <Path x:Name="IconNewNote" Width="24" Height="24"
-                                              Data="M12 5v14M5 12h14"
-                                              Stroke="#334155" StrokeThickness="2.1"
-                                              StrokeLineCap="Round"/>
-                                    </Viewbox>
-                                </Button>
-
-                                <Button x:Name="BtnDrawer"
-                                        Width="26" Height="26"
-                                        Padding="0"
-                                        CornerRadius="13"
-                                        Cursor="Hand"
-                                        ToolTip.Tip="管理所有便签"
-                                        Click="OnOpenDrawerClick">
-                                    <Viewbox Width="12" Height="12">
-                                        <Path x:Name="IconDrawer" Width="24" Height="24"
-                                              Data="M4 6h16M4 12h16M4 18h10"
-                                              Stroke="#334155" StrokeThickness="2.0"
-                                              StrokeLineCap="Round"/>
-                                    </Viewbox>
-                                </Button>
-                            </StackPanel>
-
-                            <!-- Strictly card-centered subtle drag handle pill (double-click to collapse) -->
+                        <Grid Background="Transparent">
+                            <!-- Persistent subtle card-centered drag pill: glides cleanly from y=8 (idle) to y=21 (hover) -->
                             <Border x:Name="DragHandlePill"
-                                    Width="32" Height="4"
-                                    CornerRadius="2"
+                                    Width="32" Height="3.5"
+                                    CornerRadius="1.75"
                                     HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    Background="#360F172A"
-                                    IsHitTestVisible="False"/>
+                                    VerticalAlignment="Top"
+                                    Margin="0,8,0,0"
+                                    Opacity="0.28"
+                                    Background="#FFFFFF"
+                                    IsHitTestVisible="False">
+                                <Border.Transitions>
+                                    <Transitions>
+                                        <ThicknessTransition Property="Margin" Duration="0:0:0.22" Easing="CubicEaseOut"/>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.22"/>
+                                    </Transitions>
+                                </Border.Transitions>
+                            </Border>
 
-                            <!-- Right: Pin, Palette, Collapse, Close -->
-                            <StackPanel x:Name="TopRightButtons"
-                                        HorizontalAlignment="Right"
-                                        Orientation="Horizontal"
-                                        Spacing="6"
-                                        VerticalAlignment="Center">
+                            <!-- Hover Chrome: left 2 buttons + right 4 buttons fade smoothly without leaving an empty top gap -->
+                            <Grid x:Name="TopChromeBar"
+                                  Margin="14,10,14,0"
+                                  Height="26"
+                                  VerticalAlignment="Top"
+                                  Opacity="0">
+                                <Grid.Transitions>
+                                    <Transitions>
+                                        <DoubleTransition Property="Opacity" Duration="0:0:0.22"/>
+                                    </Transitions>
+                                </Grid.Transitions>
+
+                                <!-- Left: New Note (+) & All Notes Drawer -->
+                                <StackPanel x:Name="TopLeftButtons"
+                                            HorizontalAlignment="Left"
+                                            Orientation="Horizontal"
+                                            Spacing="6"
+                                            VerticalAlignment="Center">
+                                    <Button x:Name="BtnNewNote"
+                                            Width="26" Height="26"
+                                            Padding="0"
+                                            CornerRadius="13"
+                                            Cursor="Hand"
+                                            ToolTip.Tip="新建便签 (Alt+Shift+N)"
+                                            Click="OnNewNoteClick">
+                                        <Viewbox Width="12" Height="12">
+                                            <Path x:Name="IconNewNote" Width="24" Height="24"
+                                                  Data="M12 5v14M5 12h14"
+                                                  Stroke="#334155" StrokeThickness="2.1"
+                                                  StrokeLineCap="Round"/>
+                                        </Viewbox>
+                                    </Button>
+
+                                    <Button x:Name="BtnDrawer"
+                                            Width="26" Height="26"
+                                            Padding="0"
+                                            CornerRadius="13"
+                                            Cursor="Hand"
+                                            ToolTip.Tip="管理所有便签"
+                                            Click="OnOpenDrawerClick">
+                                        <Viewbox Width="12" Height="12">
+                                            <Path x:Name="IconDrawer" Width="24" Height="24"
+                                                  Data="M4 6h16M4 12h16M4 18h10"
+                                                  Stroke="#334155" StrokeThickness="2.0"
+                                                  StrokeLineCap="Round"/>
+                                        </Viewbox>
+                                    </Button>
+                                </StackPanel>
+
+                                <!-- Right: Pin, Palette, Collapse, Close -->
+                                <StackPanel x:Name="TopRightButtons"
+                                            HorizontalAlignment="Right"
+                                            Orientation="Horizontal"
+                                            Spacing="6"
+                                            VerticalAlignment="Center">
                                 <Button x:Name="BtnPin"
                                         Width="26" Height="26"
                                         Padding="0"
@@ -180,7 +195,8 @@
                                               StrokeLineCap="Round"/>
                                     </Viewbox>
                                 </Button>
-                            </StackPanel>
+                                </StackPanel>
+                            </Grid>
                         </Grid>
                     </Border>
 

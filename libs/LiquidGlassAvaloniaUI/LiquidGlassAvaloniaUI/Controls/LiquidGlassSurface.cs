@@ -193,7 +193,7 @@ public class LiquidGlassSurface : LiquidGlassControlBase
 
     internal void RenderOptical(DrawingContext context, Size size)
     {
-        if (Opacity <= 0.005 || size.Width <= 0 || size.Height <= 0)
+        if (size.Width <= 0 || size.Height <= 0)
             return;
 
         EnsureGeometryCache(size.Width, size.Height);

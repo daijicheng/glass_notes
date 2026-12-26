@@ -171,6 +171,7 @@ public partial class NoteWindow : Window
     private readonly Dictionary<string, TextBox> _blockTextBoxes = new();
     private readonly Dictionary<string, Bitmap> _imageCache = new();
     private readonly DispatcherTimer _idleFadeTimer;
+    private readonly DispatcherTimer _toolbarHideTimer;
     private readonly DispatcherTimer _snapSaveTimer;
 
     private NoteBlock? _focusedBlock;
@@ -192,6 +193,7 @@ public partial class NoteWindow : Window
         _note = new NoteDocument();
         _coordinator = AppCoordinator.Current!;
         _idleFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+        _toolbarHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _snapSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
     }
 
@@ -206,6 +208,15 @@ public partial class NoteWindow : Window
         {
             _idleFadeTimer.Stop();
             UpdateChromeVisibility();
+        };
+
+        // Disable BottomToolbarPill layout/GPU rendering only AFTER its 220ms fade-out transition completes!
+        _toolbarHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _toolbarHideTimer.Tick += (_, _) =>
+        {
+            _toolbarHideTimer.Stop();
+            if (!IsChromeShown())
+                BottomToolbarPill.IsVisible = false;
         };
 
         _snapSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
@@ -270,6 +281,7 @@ public partial class NoteWindow : Window
         if (_isDragging) EndDirectDrag(null);
         if (_resizeDir is not null) FinishResize(null);
         _idleFadeTimer.Stop();
+        _toolbarHideTimer.Stop();
         _snapSaveTimer.Stop();
         DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
         DesktopBackdropService.Shared.FrameUpdated -= OnBackdropFrameUpdated;
@@ -349,9 +361,10 @@ public partial class NoteWindow : Window
 
     private void UpdateDragHandleVisibility()
     {
-        // Hide the centered drag pill when the note is narrowed below 332 DIP so it never crowds the right 4-button group
+        // On narrow cards (<332 DIP), hide DragHandlePill ONLY while TopChromeBar buttons are visible so it never crowds them;
+        // in silent idle mode, keep the subtle centered drag pill visible at every width!
         double cardWidth = Math.Max(0, Width - OuterMargin * 2);
-        DragHandlePill.IsVisible = cardWidth >= 332.0;
+        DragHandlePill.IsVisible = !IsChromeShown() || cardWidth >= 332.0;
     }
 
     private void InvalidateGlassVisuals()
@@ -470,7 +483,7 @@ public partial class NoteWindow : Window
         IconClose.Stroke = iconStroke;
         IconExpandPill.Stroke = iconStroke;
         IconResizeGrip.Stroke = _useLightText ? Brush("#88FFFFFF") : Brush("#780F172A");
-        DragHandlePill.Background = _useLightText ? Brush("#44FFFFFF") : Brush("#360F172A");
+        DragHandlePill.Background = _useLightText ? Brush("#FFFFFFFF") : Brush("#FF0F172A");
 
         CollapsedTitleText.Foreground = _useLightText ? Brush("#F8FAFC") : Brush("#0F172A");
         CollapsedPinIcon.Fill = _note.IsPinned
@@ -538,21 +551,31 @@ public partial class NoteWindow : Window
             UpdateChromeVisibility();
     }
 
+    private bool IsChromeShown() =>
+        _isPointerInside || PalettePopover.IsVisible || IsActive || _resizeDir is not null;
+
     private void UpdateChromeVisibility()
     {
-        bool show = _isPointerInside || PalettePopover.IsVisible || IsActive || _resizeDir is not null;
+        bool show = IsChromeShown();
         if (show)
         {
+            _toolbarHideTimer.Stop();
             if (!BottomToolbarPill.IsVisible)
             {
                 BottomToolbarPill.Opacity = 0.0;
                 BottomToolbarPill.IsVisible = true;
+                BottomToolbarPill.InvalidateVisual();
             }
             TopChromeBar.Opacity = 1.0;
             BottomToolbarPill.Opacity = 1.0;
             ResizeGripIndicator.Opacity = 0.85;
             TopChromeBar.IsHitTestVisible = true;
             BottomToolbarPill.IsHitTestVisible = true;
+
+            // Smooth breathing expansion: make room for top 6 buttons & bottom glass pill
+            ContentScroll.Margin = new Thickness(0, 42, 3, 58);
+            DragHandlePill.Margin = new Thickness(0, 21.25, 0, 0);
+            DragHandlePill.Opacity = _useLightText ? 0.36 : 0.28;
         }
         else
         {
@@ -561,7 +584,16 @@ public partial class NoteWindow : Window
             ResizeGripIndicator.Opacity = 0.0;
             TopChromeBar.IsHitTestVisible = false;
             BottomToolbarPill.IsHitTestVisible = false;
+            _toolbarHideTimer.Stop();
+            _toolbarHideTimer.Start();
+
+            // Option A silent-idle breathing layout: glide content up to symmetric 22 DIP top margin + subtle top drag pill!
+            ContentScroll.Margin = new Thickness(0, 16, 3, 18);
+            DragHandlePill.Margin = new Thickness(0, 8, 0, 0);
+            DragHandlePill.Opacity = _useLightText ? 0.24 : 0.20;
         }
+
+        UpdateDragHandleVisibility();
     }
 
     private void ApplyGeometryFromModel()

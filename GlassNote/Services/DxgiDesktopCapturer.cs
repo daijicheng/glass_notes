@@ -325,7 +325,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         int virtualWidth,
         int virtualHeight,
         uint timeoutMs,
-        PixelRect? clipScreenBounds,
+        bool forceFullFrame,
         out PixelRect dirtyVirtualRect,
         out bool accessLost)
     {
@@ -375,9 +375,10 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     if (!EnsureStagingTexture(slot, tdesc.Width, tdesc.Height, tdesc.Format))
                         continue;
 
-                    // Compute tight dirty region on this output (first frame is always full output)
+                    // Compute tight dirty region on this output — NEVER discard dirty rects outside note bounds
+                    // (DXGI is incremental; discarding out-of-window rects leaves permanent stale seams/black bands!)
                     int rx0 = 0, ry0 = 0, rx1 = (int)tdesc.Width, ry1 = (int)tdesc.Height;
-                    if (slot.HasCapturedOnce && frameInfo.RectsCoalesced == 0 && frameInfo.TotalMetadataBufferSize > 0)
+                    if (!forceFullFrame && slot.HasCapturedOnce && frameInfo.RectsCoalesced == 0 && frameInfo.TotalMetadataBufferSize > 0)
                     {
                         if (TryGetOutputDirtyBounds(slot.Duplication, (int)tdesc.Width, (int)tdesc.Height,
                             out int dl, out int dt, out int dr, out int db))
@@ -390,19 +391,6 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     int rh = ry1 - ry0;
                     if (rw <= 0 || rh <= 0)
                         continue;
-
-                    // If caller requests window-clipped stationary update, intersect dirty rect with open windows!
-                    // Cuts GPU->CPU staging copy + FP16 LUT + CPU->GPU upload by 7x-12x when large background apps animate!
-                    if (slot.HasCapturedOnce && clipScreenBounds is { } clip)
-                    {
-                        int cx0 = Math.Max(rx0, clip.X - slot.Bounds.Left);
-                        int cy0 = Math.Max(ry0, clip.Y - slot.Bounds.Top);
-                        int cx1 = Math.Min(rx1, clip.Right - slot.Bounds.Left);
-                        int cy1 = Math.Min(ry1, clip.Bottom - slot.Bounds.Top);
-                        if (cx1 <= cx0 || cy1 <= cy0)
-                            continue;
-                        rx0 = cx0; ry0 = cy0; rx1 = cx1; ry1 = cy1;
-                    }
 
                     // GPU Copy ONLY the dirty bounding box into the staging texture!
                     bool fullCopy = (rx0 == 0 && ry0 == 0 && rx1 == (int)tdesc.Width && ry1 == (int)tdesc.Height);
@@ -523,11 +511,22 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                 int count = (int)(reqMove / sizeof(DXGI_OUTDUPL_MOVE_RECT));
                 for (int i = 0; i < count; i++)
                 {
-                    var rc = _moveRectScratch[i].DestinationRect;
+                    var mv = _moveRectScratch[i];
+                    var rc = mv.DestinationRect;
                     if (rc.Left < l) l = rc.Left;
                     if (rc.Top < t) t = rc.Top;
                     if (rc.Right > r) r = rc.Right;
                     if (rc.Bottom > b) b = rc.Bottom;
+
+                    // Also cover the source rect that was vacated by the move!
+                    int srcL = mv.SourcePoint.X;
+                    int srcT = mv.SourcePoint.Y;
+                    int srcR = srcL + rc.Width;
+                    int srcB = srcT + rc.Height;
+                    if (srcL < l) l = srcL;
+                    if (srcT < t) t = srcT;
+                    if (srcR > r) r = srcR;
+                    if (srcB > b) b = srcB;
                     hasAny = true;
                 }
             }
