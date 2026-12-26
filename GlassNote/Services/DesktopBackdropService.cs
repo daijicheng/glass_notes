@@ -197,7 +197,14 @@ public sealed class DesktopBackdropService : IDisposable
 
         if (allow)
         {
+            // Stop live DXGI capture first, then guarantee we have a fresh 1:1 live cross-app frame
+            // (notes still have WDA_EXCLUDEFROMCAPTURE at this exact moment!) and freeze it!
             StopCaptureThread();
+            if (!_hasInitialFrame || _vWidth <= 0 || _vHeight <= 0)
+            {
+                CaptureInitialGdiFrame(notifyUi: false);
+            }
+
             if (_hasInitialFrame && _vWidth > 0 && _vHeight > 0)
             {
                 _hasFrozenLiveSnapshot = true;
@@ -207,13 +214,14 @@ public sealed class DesktopBackdropService : IDisposable
             {
                 _hasFrozenLiveSnapshot = false;
                 LoadWallpaperBackdrop();
-                ActiveBackendName = "壁纸真折射 (允许截屏)";
+                ActiveBackendName = "壁纸折射 (允许截屏)";
             }
             Dispatcher.UIThread.Post(() => FrameUpdated?.Invoke(VirtualScreenBounds), DispatcherPriority.Render);
         }
         else
         {
             _hasFrozenLiveSnapshot = false;
+            _forceFullScreenNextCapture = true;
             Start(false);
         }
     }

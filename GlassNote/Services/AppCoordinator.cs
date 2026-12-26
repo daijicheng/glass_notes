@@ -36,7 +36,15 @@ public sealed class AppCoordinator : IDisposable
 
     public void Start(bool startMinimizedToTray)
     {
-        DesktopBackdropService.Shared.Start(Storage.Database.Settings.AllowScreenCapture);
+        // Always boot into full live cross-app DXGI refraction!
+        // Screenshot compatibility mode is a session-only toggle so users never get silently trapped
+        // in static wallpaper fallback after restarting the app.
+        if (Storage.Database.Settings.AllowScreenCapture)
+        {
+            Storage.Database.Settings.AllowScreenCapture = false;
+            Storage.ScheduleSave(notifyUi: false);
+        }
+        DesktopBackdropService.Shared.Start(allowScreenCapture: false);
 
         Hotkeys.SummonRequested += SummonAllOrDrawer;
         Hotkeys.NewNoteRequested += () => CreateAndOpenNote();
@@ -193,7 +201,7 @@ public sealed class AppCoordinator : IDisposable
     public void SetAllowScreenCapture(bool allow)
     {
         Storage.Database.Settings.AllowScreenCapture = allow;
-        Storage.ScheduleSave(notifyUi: false);
+        // Session-only toggle: do NOT persist AllowScreenCapture=true across restarts
         DesktopBackdropService.Shared.SetAllowScreenCapture(allow);
 
         foreach (var win in _openWindows.Values.ToList())

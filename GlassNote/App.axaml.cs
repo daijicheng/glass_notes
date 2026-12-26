@@ -129,7 +129,7 @@ public sealed class App : Application
     }
 
     private static string GetCaptureMenuLabel(bool allow) =>
-        allow ? "✓ 允许截屏软件拍到便签（当前：壁纸折射）" : "  允许截屏软件拍到便签（当前：全跨 App 真折射）";
+        allow ? "✓ 允许截屏软件拍到便签（当前：锁帧跨 App 折射）" : "  允许截屏软件拍到便签（当前：全跨 App 实时折射）";
 
     private static string GetAutoStartMenuLabel(bool enabled) =>
         enabled ? "✓ 开机自动启动" : "  开机自动启动";
