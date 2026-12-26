@@ -32,7 +32,7 @@ public partial class NotesDrawerWindow : Window
 
     private LiveGlassBackdropControl DrawerBackdrop = null!;
     private LiquidGlassSurface DrawerGlass = null!;
-    private TextBlock BackendBadgeText = null!;
+    private TextBlock VersionBadgeText = null!;
     private TextBox SearchBox = null!;
     private StackPanel NotesListHost = null!;
     private CheckBox ChkAutoStart = null!;
@@ -42,7 +42,7 @@ public partial class NotesDrawerWindow : Window
         AvaloniaXamlLoader.Load(this);
         DrawerBackdrop = this.FindControl<LiveGlassBackdropControl>(nameof(DrawerBackdrop))!;
         DrawerGlass = this.FindControl<LiquidGlassSurface>(nameof(DrawerGlass))!;
-        BackendBadgeText = this.FindControl<TextBlock>(nameof(BackendBadgeText))!;
+        VersionBadgeText = this.FindControl<TextBlock>(nameof(VersionBadgeText))!;
         SearchBox = this.FindControl<TextBox>(nameof(SearchBox))!;
         NotesListHost = this.FindControl<StackPanel>(nameof(NotesListHost))!;
         ChkAutoStart = this.FindControl<CheckBox>(nameof(ChkAutoStart))!;
@@ -139,7 +139,8 @@ public partial class NotesDrawerWindow : Window
         ChkAutoStart.IsChecked = _coordinator.Storage.Database.Settings.AutoStart;
         _suppressCheckEvent = false;
 
-        BackendBadgeText.Text = $"· {DesktopBackdropService.Shared.ActiveBackendName}";
+        var ver = typeof(NotesDrawerWindow).Assembly.GetName().Version;
+        VersionBadgeText.Text = ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v1.1.0";
 
         string query = SearchBox.Text?.Trim() ?? string.Empty;
         var notes = _coordinator.Storage.Database.Notes

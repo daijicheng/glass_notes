@@ -318,12 +318,29 @@ public sealed class DesktopBackdropService : IDisposable
 
         float srcX = screenTopLeft.X - vLeft;
         float srcY = screenTopLeft.Y - vTop;
-        float cL = Math.Clamp(srcX, 0, Math.Max(0, vW - 1));
-        float cT = Math.Clamp(srcY, 0, Math.Max(0, vH - 1));
-        float cR = Math.Clamp(srcX + (float)physW, cL + 1, vW);
-        float cB = Math.Clamp(srcY + (float)physH, cT + 1, vH);
+        float scaleX = dstRect.Width / (float)physW;
+        float scaleY = dstRect.Height / (float)physH;
 
-        canvas.DrawImage(img, new SKRect(cL, cT, cR, cB), dstRect, new SKSamplingOptions(SKFilterMode.Linear));
+        // Exact 1:1 screen-locked affine shader with Clamp edge tiling:
+        // even when a sticky note is dragged partially past ANY screen edge (left/top/right/bottom),
+        // in-bounds pixels stay at 0.000px alignment with ZERO stretching and ZERO black border bleed!
+        var matrix = SKMatrix.CreateScaleTranslation(
+            scaleX,
+            scaleY,
+            dstRect.Left - srcX * scaleX,
+            dstRect.Top - srcY * scaleY);
+
+        using var shader = img.ToShader(
+            SKShaderTileMode.Clamp,
+            SKShaderTileMode.Clamp,
+            new SKSamplingOptions(SKFilterMode.Linear),
+            matrix);
+        using var paint = new SKPaint
+        {
+            Shader = shader,
+            BlendMode = SKBlendMode.Src
+        };
+        canvas.DrawRect(dstRect, paint);
         return true;
     }
 
