@@ -5,10 +5,12 @@ namespace GlassNote.Services;
 
 /// <summary>
 /// Conflict-free DWM screen capturer powered by Windows Magnification API (MagSetWindowFilterList).
-/// - Excludes all GlassNote HWNDs ONLY from our own backdrop sampler — NEVER sets WDA_EXCLUDEFROMCAPTURE!
-/// - Every external screenshot / recording tool (WeChat, Snipaste, Win+Shift+S, OBS, Teams) sees the
-///   real Liquid Glass notes natively at all times with zero toggles.
-/// - Win11 DWM automatically tone-maps HDR -> accurate sRGB BGRA32 at 1:1 physical pixels.
+/// - Excludes GlassNote HWNDs + any upper Z-order occluding windows ONLY from our own sampler
+///   (NEVER touches WDA_EXCLUDEFROMCAPTURE).
+/// - Maintains an independent 8-bit baseline fingerprint of the tracked note region so that when
+///   a note is dragged onto an HDR photo/app (already captured with hue-preserving 16-bit FP16 by DXGI),
+///   self-redraws (typing, hover, style switching) match the 8-bit baseline and NEVER overwrite the
+///   clean FP16 HDR pixels in the shared backing buffer!
 /// - Must be created, invoked, and disposed on the same dedicated background thread.
 /// </summary>
 internal sealed unsafe class MagDesktopCapturer : IDisposable
@@ -119,13 +121,25 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     private int _currentHeight;
     private IntPtr[]? _lastExcludedHwnds;
 
-    // Active synchronous capture target (written during MagSetWindowSource callback on the same thread)
+    // Independent 8-bit Mag fingerprint baseline for the note region (protects DXGI FP16 HDR pixels!)
+    private byte[] _baselinePixels = Array.Empty<byte>();
+    private int _baselineX;
+    private int _baselineY;
+    private int _baselineW;
+    private int _baselineH;
+    private bool _hasBaseline;
+
+    // Active synchronous capture target
     private byte[]? _targetBuffer;
+    private int _reqScreenX;
+    private int _reqScreenY;
     private int _dstOffsetX;
     private int _dstOffsetY;
     private int _virtualWidth;
     private int _virtualHeight;
     private bool _forceWrite;
+    private bool _baselineOnly;
+    private bool _useBaselineDiff;
     private bool _callbackInvoked;
     private bool _callbackPixelsChanged;
 
@@ -203,6 +217,8 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         }
     }
 
+    public void InvalidateBaseline() => _hasBaseline = false;
+
     public bool UpdateExcludedWindows(IntPtr[] excludedHwnds)
     {
         if (!IsAvailable) return false;
@@ -236,9 +252,11 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     }
 
     /// <summary>
-    /// Captures the exact physical-pixel region [screenX..screenX+width, screenY..screenY+height]
-    /// with all GlassNote windows cleanly excluded by DWM, blitting into targetBuffer only if
-    /// pixels actually changed (breaks self-redraw feedback loops with 0 flicker).
+    /// Captures the region with excluded windows hidden by DWM.
+    /// - When <paramref name="baselineOnly"/> is true: records ONLY the 8-bit Mag fingerprint baseline
+    ///   without overwriting <paramref name="targetBuffer"/> (preserves DXGI 1.5 FP16 HDR pixels!).
+    /// - When <paramref name="useBaselineDiff"/> is true: compares against the previous 8-bit Mag baseline
+    ///   so unchanged underlying HDR content is NEVER overwritten by 8-bit Mag on self-redraws!
     /// </summary>
     public bool CaptureRegion(
         int screenX,
@@ -251,13 +269,14 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         int virtualWidth,
         int virtualHeight,
         bool forceWrite,
-        out bool pixelsChanged)
+        out bool pixelsChanged,
+        bool baselineOnly = false,
+        bool useBaselineDiff = false)
     {
         pixelsChanged = false;
         if (!IsAvailable || targetBuffer.Length < virtualWidth * virtualHeight * 4)
             return false;
 
-        // Clamp capture region strictly inside the virtual screen backing buffer
         int x0 = Math.Clamp(screenX, virtualLeft, virtualLeft + virtualWidth);
         int y0 = Math.Clamp(screenY, virtualTop, virtualTop + virtualHeight);
         int x1 = Math.Clamp(screenX + width, x0, virtualLeft + virtualWidth);
@@ -276,11 +295,15 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         }
 
         _targetBuffer = targetBuffer;
+        _reqScreenX = x0;
+        _reqScreenY = y0;
         _dstOffsetX = x0 - virtualLeft;
         _dstOffsetY = y0 - virtualTop;
         _virtualWidth = virtualWidth;
         _virtualHeight = virtualHeight;
         _forceWrite = forceWrite;
+        _baselineOnly = baselineOnly;
+        _useBaselineDiff = useBaselineDiff;
         _callbackInvoked = false;
         _callbackPixelsChanged = false;
 
@@ -327,16 +350,55 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         int rowBytes = copyW * 4;
         byte* srcBase = (byte*)srcdata + srcheader.offset;
 
-        fixed (byte* dstBase = dstBuf)
+        // Baseline-only mode: record 8-bit Mag fingerprint without touching the shared HDR backing buffer!
+        if (_baselineOnly)
         {
-            bool changed = _forceWrite;
+            StoreBaseline(srcBase, srcStride, _reqScreenX, _reqScreenY, copyW, copyH);
+            _callbackPixelsChanged = false;
+            return true;
+        }
 
-            // Ultra-fast strided pixel check (~0.02ms): if only GlassNote redrew itself (typing/hover),
-            // the excluded underlying pixels are bit-identical -> skip copy & break any feedback loop!
-            if (!changed)
+        bool canCompareBaseline = _useBaselineDiff
+            && _hasBaseline
+            && _baselineX == _reqScreenX
+            && _baselineY == _reqScreenY
+            && _baselineW == copyW
+            && _baselineH == copyH
+            && _baselinePixels.Length >= copyW * copyH * 4;
+
+        bool changed = _forceWrite;
+
+        if (!changed && canCompareBaseline)
+        {
+            int stepY = Math.Max(1, Math.Min(6, copyH / 4));
+            int stepX = Math.Max(1, Math.Min(6, copyW / 4));
+            int baseStride = copyW * 4;
+            fixed (byte* bPtr = _baselinePixels)
             {
-                int stepY = Math.Max(1, Math.Min(6, copyH / 4));
-                int stepX = Math.Max(1, Math.Min(6, copyW / 4));
+                for (int row = 0; row < copyH && !changed; row += stepY)
+                {
+                    byte* sRow = srcBase + (long)row * srcStride;
+                    byte* bRow = bPtr + (long)row * baseStride;
+                    for (int col = 0; col < copyW; col += stepX)
+                    {
+                        int off = col * 4;
+                        if (Math.Abs(sRow[off] - bRow[off]) > 1 ||
+                            Math.Abs(sRow[off + 1] - bRow[off + 1]) > 1 ||
+                            Math.Abs(sRow[off + 2] - bRow[off + 2]) > 1)
+                        {
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        else if (!changed)
+        {
+            int stepY = Math.Max(1, Math.Min(6, copyH / 4));
+            int stepX = Math.Max(1, Math.Min(6, copyW / 4));
+            fixed (byte* dstBase = dstBuf)
+            {
                 for (int row = 0; row < copyH && !changed; row += stepY)
                 {
                     byte* sRow = srcBase + (long)row * srcStride;
@@ -354,23 +416,56 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
                     }
                 }
             }
+        }
 
-            if (!changed)
-            {
-                _callbackPixelsChanged = false;
-                return true;
-            }
+        if (!changed)
+        {
+            _callbackPixelsChanged = false;
+            return true;
+        }
 
+        // Real underlying change detected: update both the shared backing buffer AND our 8-bit baseline!
+        fixed (byte* dstBase = dstBuf)
+        {
             for (int row = 0; row < copyH; row++)
             {
                 byte* sRow = srcBase + (long)row * srcStride;
                 byte* dRow = dstBase + (long)(_dstOffsetY + row) * dstStride + _dstOffsetX * 4;
                 Win32Interop.CopyWithOpaqueAlpha(sRow, dRow, rowBytes);
             }
-            _callbackPixelsChanged = true;
         }
 
+        if (_useBaselineDiff)
+            StoreBaseline(srcBase, srcStride, _reqScreenX, _reqScreenY, copyW, copyH);
+
+        _callbackPixelsChanged = true;
         return true;
+    }
+
+    private void StoreBaseline(byte* srcBase, int srcStride, int sx, int sy, int w, int h)
+    {
+        int bytes = w * h * 4;
+        if (_baselinePixels.Length < bytes)
+            _baselinePixels = new byte[bytes];
+
+        int dstStride = w * 4;
+        fixed (byte* bBase = _baselinePixels)
+        {
+            for (int row = 0; row < h; row++)
+            {
+                Buffer.MemoryCopy(
+                    srcBase + (long)row * srcStride,
+                    bBase + (long)row * dstStride,
+                    dstStride,
+                    dstStride);
+            }
+        }
+
+        _baselineX = sx;
+        _baselineY = sy;
+        _baselineW = w;
+        _baselineH = h;
+        _hasBaseline = true;
     }
 
     private void Cleanup()
@@ -393,6 +488,8 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
         }
         _currentWidth = 0;
         _currentHeight = 0;
+        _lastExcludedHwnds = null;
+        _hasBaseline = false;
     }
 
     public void Dispose()

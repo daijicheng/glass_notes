@@ -900,7 +900,7 @@ public partial class NoteWindow : Window
         SyncWindowGeometryToModel();
         _coordinator.Storage.ScheduleSave(notifyUi: false);
         InvalidateGlassVisuals();
-        DesktopBackdropService.Shared.RequestNoteRegionRefresh();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
         EvaluateAdaptiveContrast(force: false);
     }
 

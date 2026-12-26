@@ -66,8 +66,7 @@ public sealed class DesktopBackdropService : IDisposable
 
     private volatile bool _forceFullScreenNextCapture;
     private volatile bool _forceNoteRegionRefresh;
-    private volatile bool _offWindowStale;
-    private long _lastFullRefreshRequestMs;
+    private volatile bool _pendingMagBaselineOnly;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     public string ActiveBackendName { get; private set; } = "初始化中";
@@ -213,8 +212,26 @@ public sealed class DesktopBackdropService : IDisposable
         }
     }
 
+    private PixelRect[] SnapshotTrackedWindowRects(int padPx = 2)
+    {
+        lock (_frameLock)
+        {
+            if (_trackedWindows.Count == 0)
+                return Array.Empty<PixelRect>();
+
+            var arr = new PixelRect[_trackedWindows.Count];
+            int idx = 0;
+            foreach (var entry in _trackedWindows.Values)
+            {
+                var r = entry.Bounds;
+                arr[idx++] = new PixelRect(r.X - padPx, r.Y - padPx, r.Width + padPx * 2, r.Height + padPx * 2);
+            }
+            return arr;
+        }
+    }
+
     /// <summary>
-    /// Fast ~5ms note-region refresh triggered when Z-order changes (activate/deactivate/pin/drag-end).
+    /// Fast ~5ms note-region refresh triggered when Z-order changes (activate/deactivate/pin).
     /// </summary>
     public void RequestNoteRegionRefresh()
     {
@@ -222,28 +239,18 @@ public sealed class DesktopBackdropService : IDisposable
     }
 
     /// <summary>
-    /// Forces a fresh capture on the next cycle (used right after drag/resize ends so the new position is 100% synced).
+    /// Records a fresh 8-bit Mag fingerprint baseline right after dragging a note to a new location
+    /// WITHOUT overwriting the hue-preserving DXGI 1.5 FP16 HDR pixels already captured there!
     /// </summary>
-    public void RequestImmediateRefresh()
+    public void NotifyNoteRepositioned()
     {
-        _forceFullScreenNextCapture = true;
+        _pendingMagBaselineOnly = true;
     }
 
     /// <summary>
-    /// Requests a background full-screen refresh (debounced to 600ms) only when off-window pixels changed,
-    /// so hovering a note before dragging always guarantees a 100% up-to-date full-screen VRAM texture.
+    /// No-op when DXGI 1.5 FP16 continuously keeps all non-note regions synced; retained for hover compatibility.
     /// </summary>
-    public void RequestFullScreenRefresh()
-    {
-        if (!_offWindowStale) return;
-        long now = _clock.ElapsedMilliseconds;
-        long prev = Interlocked.Read(ref _lastFullRefreshRequestMs);
-        if (now - prev >= 600)
-        {
-            Interlocked.Exchange(ref _lastFullRefreshRequestMs, now);
-            _forceFullScreenNextCapture = true;
-        }
-    }
+    public void RequestFullScreenRefresh() { }
 
     /// <summary>
     /// Pre-warms the initial clean desktop frame BEFORE any GlassNote window is created (~15ms),
@@ -588,11 +595,11 @@ public sealed class DesktopBackdropService : IDisposable
         bool dxgiOk = false;
         try { dxgiOk = dxgi.Initialize(); } catch { dxgiOk = false; }
 
-        ActiveBackendName = magOk
-            ? (dxgiOk ? "无冲突硬件折射 (DWM+DXGI)" : "无冲突 DWM 折射")
-            : "DWM 兼容捕获";
+        ActiveBackendName = (dxgiOk && magOk)
+            ? "HDR+DWM 双引擎"
+            : (magOk ? "DWM 折射" : "兼容捕获");
 
-        bool hasCapturedFirstMagFrame = false;
+        bool hasInitialDxgiSync = false;
         int dxgiRetryCooldown = 0;
         var sw = Stopwatch.StartNew();
 
@@ -612,15 +619,13 @@ public sealed class DesktopBackdropService : IDisposable
                 {
                     RefreshVirtualBounds();
                     _forceFullScreenNextCapture = true;
-                    hasCapturedFirstMagFrame = false;
+                    hasInitialDxgiSync = false;
+                    mag.InvalidateBaseline();
                     if (dxgiOk && dxgi is not null)
                     {
                         dxgi.Dispose();
                         dxgi = new DxgiDesktopCapturer();
                         dxgiOk = dxgi.Initialize();
-                        ActiveBackendName = magOk
-                            ? (dxgiOk ? "无冲突硬件折射 (DWM+DXGI)" : "无冲突 DWM 折射")
-                            : "DWM 兼容捕获";
                     }
                 }
 
@@ -637,151 +642,157 @@ public sealed class DesktopBackdropService : IDisposable
                 PixelRect dirtyLocalRect = new(0, 0, w, h);
                 bool fullFrame = false;
 
-                if (magOk)
+                if (dxgiOk && dxgi is not null && magOk)
                 {
-                    // 1) Initial clean full-screen sync, or requested full-screen refresh
-                    if (!hasCapturedFirstMagFrame || _forceFullScreenNextCapture)
+                    // 1) After dragging a note to a new location, snapshot ONLY the 8-bit Mag fingerprint baseline
+                    //    so DXGI 1.5 FP16's clean hue-preserving HDR pixels at the new location are preserved!
+                    if (_pendingMagBaselineOnly)
                     {
-                        _forceFullScreenNextCapture = false;
-                        _forceNoteRegionRefresh = false;
-                        _offWindowStale = false;
-                        mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                        bool forceWrite = !hasCapturedFirstMagFrame;
-                        if (mag.CaptureRegion(left, top, w, h, buf, left, top, w, h, forceWrite, out bool changed))
+                        _pendingMagBaselineOnly = false;
+                        if (TryGetTrackedWindowsUnion(out PixelRect noteUnion))
                         {
-                            hasCapturedFirstMagFrame = true;
-                            if (changed || forceWrite)
+                            mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+                            mag.CaptureRegion(
+                                noteUnion.X, noteUnion.Y, noteUnion.Width, noteUnion.Height,
+                                buf, left, top, w, h,
+                                forceWrite: false, out _,
+                                baselineOnly: true, useBaselineDiff: true);
+                        }
+                    }
+
+                    // 2) Explicit Z-order refresh (activate/deactivate/pin)
+                    if (_forceNoteRegionRefresh)
+                    {
+                        _forceNoteRegionRefresh = false;
+                        if (TryGetTrackedWindowsUnion(out PixelRect noteUnion))
+                        {
+                            mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+                            if (mag.CaptureRegion(
+                                noteUnion.X, noteUnion.Y, noteUnion.Width, noteUnion.Height,
+                                buf, left, top, w, h,
+                                forceWrite: false, out bool changed,
+                                baselineOnly: false, useBaselineDiff: true) && changed)
                             {
                                 updated = true;
-                                fullFrame = true;
                                 notifyUi = true;
-                                dirtyLocalRect = new PixelRect(0, 0, w, h);
+                                fullFrame = (noteUnion.Width >= w && noteUnion.Height >= h);
+                                dirtyLocalRect = new PixelRect(noteUnion.X - left, noteUnion.Y - top, noteUnion.Width, noteUnion.Height);
                             }
                         }
                     }
-                    else if (_forceNoteRegionRefresh)
+
+                    // 3) Primary hybrid tick:
+                    //    - DXGI 1.5 FP16 (hue-preserving HDR!) sleeps in kernel at 0.0% CPU, then writes all
+                    //      dirty pixels OUTSIDE note windows directly into _backingPixels (0 self-capture, true HDR!).
+                    //    - If the dirty rect intersects a note window, Mag checks its 8-bit baseline fingerprint and
+                    //      ONLY writes into _backingPixels when the underlying pixels genuinely changed!
+                    long frameStartMs = sw.ElapsedMilliseconds;
+                    bool forceFull = !hasInitialDxgiSync || _forceFullScreenNextCapture;
+                    var excludeRects = SnapshotTrackedWindowRects(padPx: 2);
+
+                    bool hasDirty = dxgi.TryAcquireAndUpdateOutsideNotes(
+                        buf, left, top, w, h,
+                        timeoutMs: forceFull ? 60u : 250u,
+                        forceFullFrame: forceFull,
+                        excludeScreenRects: excludeRects,
+                        out PixelRect dirtyScreen,
+                        out bool outsideWritten,
+                        out PixelRect outsideLocalRect,
+                        out bool accessLost);
+
+                    if (accessLost)
                     {
-                        _forceNoteRegionRefresh = false;
-                        mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                        if (TryGetTrackedWindowsUnion(out PixelRect noteUnion) &&
-                            mag.CaptureRegion(noteUnion.X, noteUnion.Y, noteUnion.Width, noteUnion.Height,
-                                buf, left, top, w, h, forceWrite: false, out bool changed) && changed)
-                        {
-                            updated = true;
-                            notifyUi = true;
-                            fullFrame = (noteUnion.Width >= w && noteUnion.Height >= h);
-                            dirtyLocalRect = new PixelRect(noteUnion.X - left, noteUnion.Y - top, noteUnion.Width, noteUnion.Height);
-                        }
-                    }
-                    else if (dxgiOk && dxgi is not null)
-                    {
-                        // 2) Zero-CPU kernel wait via DXGI Dirty-Region Radar.
-                        //    Short 32ms wake when a Z-order refresh is pending; 180ms when off-window is stale; 250ms idle!
-                        uint waitMs = _offWindowStale ? 180u : 250u;
-                        long frameStartMs = sw.ElapsedMilliseconds;
-                        bool hasDirty = dxgi.TryWaitDirtyScreenRect(waitMs, out PixelRect dirtyScreen, out bool accessLost);
-
-                        if (accessLost)
-                        {
-                            dxgi.Dispose();
-                            dxgi = new DxgiDesktopCapturer();
-                            Thread.Sleep(250);
-                            dxgiOk = !token.IsCancellationRequested && dxgi.Initialize();
-                            ActiveBackendName = dxgiOk ? "无冲突硬件折射 (DWM+DXGI)" : "无冲突 DWM 折射";
-                            _forceFullScreenNextCapture = true;
-                            if (!dxgiOk) dxgiRetryCooldown = 60;
-                        }
-                        else if (!hasDirty)
-                        {
-                            // Desktop just became idle after off-window window moves -> 1 clean full-screen sync, then 0% CPU sleep!
-                            if (_offWindowStale && !IsInteractiveDragActive)
-                            {
-                                _offWindowStale = false;
-                                mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                                if (mag.CaptureRegion(left, top, w, h, buf, left, top, w, h, forceWrite: false, out bool changed) && changed)
-                                {
-                                    updated = true;
-                                    fullFrame = true;
-                                    notifyUi = true;
-                                    dirtyLocalRect = new PixelRect(0, 0, w, h);
-                                }
-                            }
-                        }
-                        else if (!IsInteractiveDragActive)
-                        {
-                            bool hitsNote = IntersectsAnyTrackedWindow(dirtyScreen, out PixelRect noteUnionScreen);
-
-                            if (!hitsNote)
-                            {
-                                // Off-window animations cost 0 Mag calls during motion; settled state syncs once after 180ms.
-                                _offWindowStale = true;
-                                long elapsed = sw.ElapsedMilliseconds - frameStartMs;
-                                if (elapsed < 60)
-                                    Thread.Sleep((int)(60 - elapsed));
-                            }
-                            else
-                            {
-                                // Refresh Z-order upper-occluder exclusion list BEFORE capturing (~0.03ms):
-                                // any window strictly ABOVE the note is excluded so dragging it across the note produces 0 ghosting!
-                                mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-
-                                if (dirtyScreen.X < noteUnionScreen.X || dirtyScreen.Y < noteUnionScreen.Y ||
-                                    dirtyScreen.Right > noteUnionScreen.Right || dirtyScreen.Bottom > noteUnionScreen.Bottom)
-                                {
-                                    _offWindowStale = true;
-                                }
-
-                                // Capture the stable note union bounding box at ~60Hz while another window moves behind it!
-                                if (mag.CaptureRegion(
-                                    noteUnionScreen.X, noteUnionScreen.Y, noteUnionScreen.Width, noteUnionScreen.Height,
-                                    buf, left, top, w, h, forceWrite: false, out bool changed))
-                                {
-                                    if (changed)
-                                    {
-                                        updated = true;
-                                        notifyUi = true;
-                                        fullFrame = (noteUnionScreen.Width >= w && noteUnionScreen.Height >= h);
-                                        dirtyLocalRect = new PixelRect(
-                                            noteUnionScreen.X - left,
-                                            noteUnionScreen.Y - top,
-                                            noteUnionScreen.Width,
-                                            noteUnionScreen.Height);
-                                    }
-                                }
-
-                                long elapsed = sw.ElapsedMilliseconds - frameStartMs;
-                                int targetIntervalMs = updated ? 16 : 50;
-                                if (elapsed < targetIntervalMs)
-                                    Thread.Sleep((int)(targetIntervalMs - elapsed));
-                            }
-                        }
+                        dxgi.Dispose();
+                        dxgi = new DxgiDesktopCapturer();
+                        Thread.Sleep(250);
+                        dxgiOk = !token.IsCancellationRequested && dxgi.Initialize();
+                        hasInitialDxgiSync = false;
+                        _forceFullScreenNextCapture = true;
+                        mag.InvalidateBaseline();
+                        if (!dxgiOk) dxgiRetryCooldown = 60;
                     }
                     else
                     {
-                        // 3) Pure Magnification fallback (RDP / virtual display without DXGI)
-                        mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
-                        if (mag.CaptureRegion(left, top, w, h, buf, left, top, w, h, forceWrite: false, out bool changed) && changed)
+                        if (forceFull)
                         {
-                            updated = true;
-                            notifyUi = true;
-                            fullFrame = true;
-                            dirtyLocalRect = new PixelRect(0, 0, w, h);
-                        }
-                        Thread.Sleep(updated ? 60 : 220);
-
-                        if (dxgi is not null && --dxgiRetryCooldown <= 0)
-                        {
-                            dxgiRetryCooldown = 60;
-                            try
+                            hasInitialDxgiSync = true;
+                            _forceFullScreenNextCapture = false;
+                            // Capture initial Mag baseline inside note union (and fill note area if initial frame wasn't clean)
+                            if (TryGetTrackedWindowsUnion(out PixelRect noteUnion))
                             {
-                                if (dxgi.Initialize())
-                                {
-                                    dxgiOk = true;
-                                    ActiveBackendName = "无冲突硬件折射 (DWM+DXGI)";
-                                }
+                                mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+                                mag.CaptureRegion(
+                                    noteUnion.X, noteUnion.Y, noteUnion.Width, noteUnion.Height,
+                                    buf, left, top, w, h,
+                                    forceWrite: false, out _,
+                                    baselineOnly: _hasInitialFrame, useBaselineDiff: true);
                             }
-                            catch { }
                         }
+
+                        if (outsideWritten)
+                        {
+                            // Sync off-note HDR pixels into _backingPixels (no UI redraw needed unless overlapping note)
+                            MarkDirtyAndNotify(outsideLocalRect, fullFrame: forceFull, notifyUi: false);
+                        }
+
+                        if (hasDirty && !IsInteractiveDragActive && IntersectsAnyTrackedWindow(dirtyScreen, out PixelRect noteUnionScreen))
+                        {
+                            mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+                            if (mag.CaptureRegion(
+                                noteUnionScreen.X, noteUnionScreen.Y, noteUnionScreen.Width, noteUnionScreen.Height,
+                                buf, left, top, w, h,
+                                forceWrite: false, out bool changed,
+                                baselineOnly: false, useBaselineDiff: true) && changed)
+                            {
+                                updated = true;
+                                notifyUi = true;
+                                fullFrame = (noteUnionScreen.Width >= w && noteUnionScreen.Height >= h);
+                                dirtyLocalRect = new PixelRect(
+                                    noteUnionScreen.X - left,
+                                    noteUnionScreen.Y - top,
+                                    noteUnionScreen.Width,
+                                    noteUnionScreen.Height);
+                            }
+
+                            long elapsed = sw.ElapsedMilliseconds - frameStartMs;
+                            int targetIntervalMs = updated ? 16 : 50;
+                            if (elapsed < targetIntervalMs)
+                                Thread.Sleep((int)(targetIntervalMs - elapsed));
+                        }
+                        else if (hasDirty && outsideWritten)
+                        {
+                            long elapsed = sw.ElapsedMilliseconds - frameStartMs;
+                            if (elapsed < 45)
+                                Thread.Sleep((int)(45 - elapsed));
+                        }
+                    }
+                }
+                else if (magOk)
+                {
+                    // Pure Magnification fallback (RDP / virtual display without DXGI)
+                    mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
+                    if (mag.CaptureRegion(left, top, w, h, buf, left, top, w, h, forceWrite: false, out bool changed) && changed)
+                    {
+                        updated = true;
+                        notifyUi = true;
+                        fullFrame = true;
+                        dirtyLocalRect = new PixelRect(0, 0, w, h);
+                    }
+                    Thread.Sleep(updated ? 60 : 220);
+
+                    if (dxgi is not null && --dxgiRetryCooldown <= 0)
+                    {
+                        dxgiRetryCooldown = 60;
+                        try
+                        {
+                            if (dxgi.Initialize())
+                            {
+                                dxgiOk = true;
+                                hasInitialDxgiSync = false;
+                                ActiveBackendName = "HDR+DWM 双引擎";
+                            }
+                        }
+                        catch { }
                     }
                 }
                 else

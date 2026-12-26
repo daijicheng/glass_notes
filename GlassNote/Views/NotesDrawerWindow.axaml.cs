@@ -413,7 +413,7 @@ public partial class NotesDrawerWindow : Window
         Position = _lastDragAppliedPos;
         UpdateTrackedBackdropBounds();
         InvalidateBackdrop();
-        DesktopBackdropService.Shared.RequestNoteRegionRefresh();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e) => RefreshNotes();
