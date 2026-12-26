@@ -391,14 +391,16 @@ half4 main(float2 coord) {
     float zBevel = 0.0;
     float nG = max(u_refFactor, 1.001);
     if (u_refThickness > 1e-4 && nmerged < u_refThickness) {
-        // Exact 3D elliptical convex bevel profile: height z(x) = Hb * sqrt(1 - u^2) tapers smoothly to 0 at rim,
-        // with exact surface slope dz/dx = (Hb / T) * (u / sqrt(1 - u^2)) and incidence angle thetaI = atan(dz/dx).
-        // Guarantees strictly monotonic refraction (zero non-physical caustic fold-back across window edges!).
+        // Exact 3D C2-continuous superelliptical (Lamé p=3) convex bevel profile:
+        // height z(u) = Hb * (1 - u^3)^(1/3) has zero curvature at the inner join (u = 0 -> dS/dx = 1.00,
+        // zero optical crease), tapers to 0 at the outer rim (u = 1), and stays strictly monotonic everywhere.
         float u = clamp(1.0 - nmerged / u_refThickness, 0.0, 1.0);
-        float sq = sqrt(max(1.0 - u * u, 1e-6));
-        float Hb = min(u_refDistance * 600.0, u_refThickness * 1.55);
-        zBevel = Hb * sq;
-        float slope = (Hb / u_refThickness) * (u / sq);
+        float u2 = u * u;
+        float oneMinusU3 = max(1.0 - u2 * u, 1e-6);
+        float cbrt = pow(oneMinusU3, 0.333333333);
+        float Hb = min(u_refDistance * 600.0, u_refThickness * 1.15);
+        zBevel = Hb * cbrt;
+        float slope = (Hb / u_refThickness) * (u2 / max(cbrt * cbrt, 1e-6));
         thetaI = atan(slope);
         sinI = sin(thetaI);
         float thetaTG = safeAsin(sinI / nG);

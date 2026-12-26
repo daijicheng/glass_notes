@@ -456,24 +456,6 @@
                 </Grid>
             </glass:LiquidGlassSurface>
 
-            <!-- Subtle bottom-right resize grip tucked inside corner curve (zero collision with BottomToolbarPill!) -->
-            <Viewbox x:Name="ResizeGripIndicator"
-                     Width="10" Height="10"
-                     HorizontalAlignment="Right"
-                     VerticalAlignment="Bottom"
-                     Margin="0,0,7,7"
-                     IsHitTestVisible="False"
-                     Opacity="0">
-                <Viewbox.Transitions>
-                    <Transitions>
-                        <DoubleTransition Property="Opacity" Duration="0:0:0.22"/>
-                    </Transitions>
-                </Viewbox.Transitions>
-                <Path x:Name="IconResizeGrip" Width="16" Height="16"
-                      Data="M14 6L6 14M14 10.5L10.5 14"
-                      Stroke="#88FFFFFF" StrokeThickness="1.8" StrokeLineCap="Round"/>
-            </Viewbox>
-
             <!-- Invisible 8-way custom pointer-captured resize edges around the glass card -->
             <Border Height="8" VerticalAlignment="Top" Margin="18,0" Background="Transparent" Cursor="SizeNorthSouth" Tag="N"
                     PointerPressed="OnResizeEdgePressed" PointerMoved="OnResizeEdgeMoved" PointerReleased="OnResizeEdgeReleased" PointerCaptureLost="OnResizeCaptureLost"/>
@@ -564,7 +546,7 @@
             </glass:LiquidGlassSurface>
         </Grid>
     </Grid>
-    <!-- Zero-overhead atomic UpdateLayeredWindow drag proxy capture overlay (inactive outside drag) -->
+    <!-- Zero-overhead atomic DirectComposition drag proxy capture overlay (inactive outside drag) -->
     <controls:AtomicDragCaptureOverlay x:Name="DragCopyOverlay" IsHitTestVisible="False"/>
     </Grid>
 </Window>

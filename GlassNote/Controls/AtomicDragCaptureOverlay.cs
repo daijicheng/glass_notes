@@ -13,9 +13,13 @@ namespace GlassNote.Controls;
 /// <summary>
 /// Zero-overhead final overlay placed as the last child of a NoteWindow root Grid.
 /// - In <see cref="CaptureMode.Off"/> (idle/normal): exits immediately with zero allocations.
-/// - In <see cref="CaptureMode.AtomicDrag"/>: atomically snapshots the finished GPU frame to
-///   <see cref="AtomicDragProxy"/> via <c>UpdateLayeredWindow</c>, then clears the stationary
-///   swapchain so only the atomic proxy window is visible on screen (0.000px misalignment!).
+/// - In <see cref="CaptureMode.AtomicDrag"/>: enforces 4 strict anti-flicker guards before committing
+///   to <see cref="AtomicDragProxy"/> via DirectComposition:
+///     1. One-shot commit token (retained SceneGraph can never replay the same draw op twice).
+///     2. Full-frame clip check (blinking caret / hover partial dirty-rects NEVER snapshot!).
+///     3. Lockstep <c>(frameSeq, origin)</c> verification against <see cref="LiveGlassBackdropControl"/>.
+///     4. Unconditional <c>canvas.Clear(Transparent)</c> inside the active clip so no ghost caret or
+///        button ever flashes on the stationary NoteWindow!
 /// - In <see cref="CaptureMode.HandoffOnce"/>: lets the final normal frame render visibly and
 ///   fires <see cref="OnHandoffRendered"/> so the proxy hides seamlessly after DWM latches.
 /// </summary>
@@ -31,6 +35,9 @@ public sealed class AtomicDragCaptureOverlay : Control
     private readonly object _stateLock = new();
     private CaptureMode _mode = CaptureMode.Off;
     private AtomicDragProxy? _proxy;
+    private LiveGlassBackdropControl? _activeBackdrop;
+    private long _frameSeq;
+    private PixelPoint _expectedOrigin;
     private PixelPoint _targetPos;
     private Action? _onFrameCommitted;
     private Action? _onHandoffRendered;
@@ -40,12 +47,21 @@ public sealed class AtomicDragCaptureOverlay : Control
         IsHitTestVisible = false;
     }
 
-    internal void SetAtomicDrag(AtomicDragProxy proxy, PixelPoint targetPos, Action? onFrameCommitted)
+    internal void SetAtomicDrag(
+        AtomicDragProxy proxy,
+        LiveGlassBackdropControl activeBackdrop,
+        long frameSeq,
+        PixelPoint expectedOrigin,
+        PixelPoint targetPos,
+        Action? onFrameCommitted)
     {
         lock (_stateLock)
         {
             _mode = CaptureMode.AtomicDrag;
             _proxy = proxy;
+            _activeBackdrop = activeBackdrop;
+            _frameSeq = frameSeq;
+            _expectedOrigin = expectedOrigin;
             _targetPos = targetPos;
             _onFrameCommitted = onFrameCommitted;
             _onHandoffRendered = null;
@@ -58,6 +74,8 @@ public sealed class AtomicDragCaptureOverlay : Control
         {
             _mode = CaptureMode.HandoffOnce;
             _proxy = null;
+            _activeBackdrop = null;
+            _frameSeq = 0;
             _onFrameCommitted = null;
             _onHandoffRendered = onHandoffRendered;
         }
@@ -69,6 +87,8 @@ public sealed class AtomicDragCaptureOverlay : Control
         {
             _mode = CaptureMode.Off;
             _proxy = null;
+            _activeBackdrop = null;
+            _frameSeq = 0;
             _onFrameCommitted = null;
             _onHandoffRendered = null;
         }
@@ -78,6 +98,9 @@ public sealed class AtomicDragCaptureOverlay : Control
     {
         CaptureMode mode;
         AtomicDragProxy? proxy;
+        LiveGlassBackdropControl? backdrop;
+        long frameSeq;
+        PixelPoint expectedOrigin;
         PixelPoint targetPos;
         Action? onCommitted;
         Action? onHandoff;
@@ -89,6 +112,9 @@ public sealed class AtomicDragCaptureOverlay : Control
                 return;
 
             proxy = _proxy;
+            backdrop = _activeBackdrop;
+            frameSeq = _frameSeq;
+            expectedOrigin = _expectedOrigin;
             targetPos = _targetPos;
             onCommitted = _onFrameCommitted;
             onHandoff = _onHandoffRendered;
@@ -104,9 +130,10 @@ public sealed class AtomicDragCaptureOverlay : Control
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return;
 
-        if (mode == CaptureMode.AtomicDrag && proxy is not null)
+        if (mode == CaptureMode.AtomicDrag && proxy is not null && backdrop is not null)
         {
-            context.Custom(new AtomicCaptureDrawOp(bounds, proxy, targetPos, onCommitted));
+            context.Custom(new AtomicCaptureDrawOp(
+                bounds, proxy, backdrop, frameSeq, expectedOrigin, targetPos, onCommitted));
         }
         else if (mode == CaptureMode.HandoffOnce)
         {
@@ -118,13 +145,27 @@ public sealed class AtomicDragCaptureOverlay : Control
     {
         private readonly Rect _bounds;
         private readonly AtomicDragProxy _proxy;
+        private readonly LiveGlassBackdropControl _backdrop;
+        private readonly long _frameSeq;
+        private readonly PixelPoint _expectedOrigin;
         private readonly PixelPoint _targetPos;
         private readonly Action? _onCommitted;
+        private int _committed;
 
-        public AtomicCaptureDrawOp(Rect bounds, AtomicDragProxy proxy, PixelPoint targetPos, Action? onCommitted)
+        public AtomicCaptureDrawOp(
+            Rect bounds,
+            AtomicDragProxy proxy,
+            LiveGlassBackdropControl backdrop,
+            long frameSeq,
+            PixelPoint expectedOrigin,
+            PixelPoint targetPos,
+            Action? onCommitted)
         {
             _bounds = bounds;
             _proxy = proxy;
+            _backdrop = backdrop;
+            _frameSeq = frameSeq;
+            _expectedOrigin = expectedOrigin;
             _targetPos = targetPos;
             _onCommitted = onCommitted;
         }
@@ -136,28 +177,47 @@ public sealed class AtomicDragCaptureOverlay : Control
 
         public void Render(ImmediateDrawingContext context)
         {
+            var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (leaseFeature is null)
+            {
+                _onCommitted?.Invoke();
+                return;
+            }
+
+            using var lease = leaseFeature.Lease();
+            var surface = lease.SkSurface;
+            var canvas = lease.SkCanvas;
+            if (surface is null)
+            {
+                _onCommitted?.Invoke();
+                return;
+            }
+
+            bool didCommit = false;
             try
             {
-                var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
-                if (leaseFeature is null) return;
+                var mappedFull = canvas.TotalMatrix.MapRect(
+                    SKRect.Create(0, 0, (float)_bounds.Width, (float)_bounds.Height));
+                var clip = canvas.DeviceClipBounds;
 
-                using var lease = leaseFeature.Lease();
-                var surface = lease.SkSurface;
-                var canvas = lease.SkCanvas;
-                if (surface is null) return;
+                bool isFullFrame = clip.Width >= mappedFull.Width - 2.5f
+                                && clip.Height >= mappedFull.Height - 2.5f;
+                bool seqMatches = _backdrop.LastRenderedDragSeq == _frameSeq
+                               && _backdrop.LastRenderedDragOrigin == _expectedOrigin;
 
-                if (_proxy.CommitAtomicFrame(surface, _targetPos, out int w, out int h))
+                if (isFullFrame && seqMatches && Interlocked.Exchange(ref _committed, 1) == 0)
                 {
-                    canvas.Save();
-                    canvas.ResetMatrix();
-                    using var clearPaint = new SKPaint { BlendMode = SKBlendMode.Clear };
-                    canvas.DrawRect(SKRect.Create(0, 0, w, h), clearPaint);
-                    canvas.Restore();
+                    _proxy.CommitAtomicFrame(surface, _targetPos);
+                    didCommit = true;
                 }
             }
             finally
             {
-                _onCommitted?.Invoke();
+                // Unconditionally clear stationary NoteWindow inside current clip (full frame OR partial
+                // caret-blink / hover dirty rect) so zero ghost carets/buttons ever flash at startPos!
+                canvas.Clear(SKColors.Transparent);
+                if (didCommit)
+                    _onCommitted?.Invoke();
             }
         }
     }

@@ -207,10 +207,10 @@ public static class GlassStyleMetadata
             FresnelIntensity: 0.24,
             PreferLightText: true),
 
-        // High-refraction crystal water-drop optical lens (sharp unblurred edge meniscus + chromatic dispersion!)
+        // High-refraction crystal water-drop optical lens (seamless C2 Lamé p=3 bevel + unified crystal light mist)
         GlassStyleKind.Lens => new(
             BasePreset: LiquidGlassPreset.Lens,
-            BlurRadius: 6.0,
+            BlurRadius: 2.8,
             RefractionThickness: 28.0,
             RefractionDistance: 0.07,
             Dispersion: 11.0,
@@ -218,7 +218,7 @@ public static class GlassStyleMetadata
             GlareIntensity: 0.95,
             FresnelIntensity: 0.30,
             PreferLightText: false,
-            BlurEdge: false,
+            BlurEdge: true,
             IndexOfRefraction: 1.50),
 
         // Refined light-mist translucent crystal (never raw 1px plastic wrap or edge striping!)

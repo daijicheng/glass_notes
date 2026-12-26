@@ -398,12 +398,16 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         out PixelRect dirtyScreenRect,
         out bool outsidePixelsWritten,
         out PixelRect outsideWrittenLocalRect,
-        out bool accessLost)
+        out bool accessLost,
+        out bool outsideCopyDeferred,
+        Func<bool>? shouldAbortWrite = null,
+        bool deferOutsideCopyWhenNoteDirty = false)
     {
         dirtyScreenRect = default;
         outsidePixelsWritten = false;
         outsideWrittenLocalRect = default;
         accessLost = false;
+        outsideCopyDeferred = false;
         if (_disposed || _outputs.Count == 0) return false;
 
         bool anyDirty = false;
@@ -437,6 +441,8 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
             try
             {
                 if (frameInfo.LastPresentTime == 0 && frameInfo.AccumulatedFrames == 0)
+                    continue;
+                if (shouldAbortWrite is not null && shouldAbortWrite())
                     continue;
 
                 Guid texIid = IID_ID3D11Texture2D;
@@ -474,6 +480,27 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     if (sy0 < dT) dT = sy0;
                     if (sx1 > dR) dR = sx1;
                     if (sy1 > dB) dB = sy1;
+
+                    // 144Hz WGC fast-path: when a dirty rect intersects a pinned note on HDR displays,
+                    // skip copying 3M+ pixels outside the note so WGC updates the note inside <1ms!
+                    if (deferOutsideCopyWhenNoteDirty && slot.HasCapturedOnce && !forceFullFrame)
+                    {
+                        bool hitsNote = false;
+                        for (int k = 0; k < excludeScreenRects.Length; k++)
+                        {
+                            var ex = excludeScreenRects[k];
+                            if (sx0 < ex.Right && sx1 > ex.X && sy0 < ex.Bottom && sy1 > ex.Y)
+                            {
+                                hitsNote = true;
+                                break;
+                            }
+                        }
+                        if (hitsNote)
+                        {
+                            outsideCopyDeferred = true;
+                            continue;
+                        }
+                    }
 
                     // If the dirty rect lies 100% INSIDE a single excluded note window, skip GPU staging copy entirely!
                     bool fullyCoveredByNote = false;
@@ -519,6 +546,9 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     {
                         try
                         {
+                            if (shouldAbortWrite is not null && shouldAbortWrite())
+                                continue;
+
                             bool wrote;
                             if (bufferWriteLock is not null)
                             {

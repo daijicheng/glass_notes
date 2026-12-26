@@ -87,8 +87,6 @@ public partial class NoteWindow : Window
     private Border CollapsedBadge = null!;
     private TextBlock CollapsedBadgeText = null!;
     private Avalonia.Controls.Shapes.Path IconExpandPill = null!;
-    private Viewbox ResizeGripIndicator = null!;
-    private Avalonia.Controls.Shapes.Path IconResizeGrip = null!;
 
     private void InitializeComponent()
     {
@@ -158,8 +156,6 @@ public partial class NoteWindow : Window
         CollapsedBadge = this.FindControl<Border>(nameof(CollapsedBadge))!;
         CollapsedBadgeText = this.FindControl<TextBlock>(nameof(CollapsedBadgeText))!;
         IconExpandPill = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconExpandPill))!;
-        ResizeGripIndicator = this.FindControl<Viewbox>(nameof(ResizeGripIndicator))!;
-        IconResizeGrip = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconResizeGrip))!;
     }
 
     private const double OuterMargin = 8.0;
@@ -181,10 +177,11 @@ public partial class NoteWindow : Window
 
     // Atomic zero-desync drag state:
     // NoteWindow stays stationary during drag while rendering each target frame into AtomicDragProxy
-    // via Win32 UpdateLayeredWindow (single kernel transaction for BOTH (X,Y) and premultiplied pixels!).
+    // via DirectComposition (single atomic Commit for BOTH offset and premultiplied pixels!).
     private AtomicDragProxy? _dragProxy;
     private bool _atomicDragActive;
     private DispatcherTimer? _dragHandoffTimer;
+    private long _dragFrameSeq;
     private bool _isDragging;
     private bool _dragFrameScheduled;
     private int _dragRenderInFlight;
@@ -547,7 +544,6 @@ public partial class NoteWindow : Window
         IconCollapse.Stroke = iconStroke;
         IconClose.Stroke = iconStroke;
         IconExpandPill.Stroke = iconStroke;
-        IconResizeGrip.Stroke = _useLightText ? Brush("#88FFFFFF") : Brush("#780F172A");
         DragHandlePill.Background = _useLightText ? Brush("#FFFFFFFF") : Brush("#FF0F172A");
 
         CollapsedTitleText.Foreground = _useLightText ? Brush("#F8FAFC") : Brush("#0F172A");
@@ -625,10 +621,7 @@ public partial class NoteWindow : Window
     private void UpdateChromeVisibility()
     {
         if (_isManageMode)
-        {
-            ResizeGripIndicator.Opacity = (_isPointerInside || IsActive || _resizeDir is not null) ? 0.75 : 0.0;
             return;
-        }
 
         bool show = IsChromeShown();
         if (show)
@@ -642,7 +635,6 @@ public partial class NoteWindow : Window
             }
             TopChromeBar.Opacity = 1.0;
             BottomToolbarPill.Opacity = 1.0;
-            ResizeGripIndicator.Opacity = 0.85;
             TopChromeBar.IsHitTestVisible = true;
             BottomToolbarPill.IsHitTestVisible = true;
 
@@ -655,7 +647,6 @@ public partial class NoteWindow : Window
         {
             TopChromeBar.Opacity = 0.0;
             BottomToolbarPill.Opacity = 0.0;
-            ResizeGripIndicator.Opacity = 0.0;
             TopChromeBar.IsHitTestVisible = false;
             BottomToolbarPill.IsHitTestVisible = false;
             _toolbarHideTimer.Stop();
@@ -832,7 +823,11 @@ public partial class NoteWindow : Window
             return;
 
         e.Handled = true;
-        _dragHandoffTimer?.Stop();
+        if (_dragHandoffTimer is { IsEnabled: true })
+        {
+            _dragHandoffTimer.Stop();
+            DesktopBackdropService.Shared.SetInteractiveDrag(false);
+        }
         _isDragging = true;
         _atomicDragActive = false;
         System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 0);
@@ -879,11 +874,11 @@ public partial class NoteWindow : Window
         _dragFrameScheduled = false;
         if (!_isDragging) return;
 
-        // Backpressure guard: wait for the in-flight GPU frame to finish its atomic UpdateLayeredWindow
-        // commit before issuing the next frame (28ms safety timeout so drag never stalls).
+        // Backpressure guard: wait for the in-flight GPU frame to finish its atomic DirectComposition
+        // commit before issuing the next frame (80ms safety timeout so drag never stalls or breaks lockstep).
         if (System.Threading.Volatile.Read(ref _dragRenderInFlight) != 0)
         {
-            if (DragClock.ElapsedMilliseconds - _dragRenderIssuedMs < 28)
+            if (DragClock.ElapsedMilliseconds - _dragRenderIssuedMs < 80)
             {
                 ScheduleDragFrame();
                 return;
@@ -910,13 +905,13 @@ public partial class NoteWindow : Window
                 double scale = RenderScaling > 0 ? RenderScaling : 1.0;
                 int padPx = (int)Math.Round(OuterMargin * scale);
                 var origin = new PixelPoint(targetX + padPx, targetY + padPx);
+                long seq = ++_dragFrameSeq;
 
-                if (_note.IsCollapsed)
-                    CollapsedBackdrop.OverrideScreenOrigin = origin;
-                else
-                    LiveBackdrop.OverrideScreenOrigin = origin;
+                var activeBackdrop = _note.IsCollapsed ? CollapsedBackdrop : LiveBackdrop;
+                activeBackdrop.OverrideFrameSeq = seq;
+                activeBackdrop.OverrideScreenOrigin = origin;
 
-                DragCopyOverlay.SetAtomicDrag(_dragProxy!, targetPos, OnAtomicDragFrameCommitted);
+                DragCopyOverlay.SetAtomicDrag(_dragProxy!, activeBackdrop, seq, origin, targetPos, OnAtomicDragFrameCommitted);
 
                 System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 1);
                 _dragRenderIssuedMs = DragClock.ElapsedMilliseconds;
@@ -954,8 +949,8 @@ public partial class NoteWindow : Window
         System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 0);
         pointer?.Capture(null);
 
-        LiveBackdrop.OnBackdropRendered = null;
-        CollapsedBackdrop.OnBackdropRendered = null;
+        LiveBackdrop.OverrideFrameSeq = 0;
+        CollapsedBackdrop.OverrideFrameSeq = 0;
         LiveBackdrop.OverrideScreenOrigin = null;
         CollapsedBackdrop.OverrideScreenOrigin = null;
 

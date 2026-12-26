@@ -27,6 +27,9 @@ public sealed class LiveGlassBackdropControl : Control
 
     private (double W, double H, double R, double S) _clipKey;
     private Avalonia.Media.Geometry? _cachedClip;
+    private long _lastRenderedDragSeq;
+    private int _lastRenderedOriginX;
+    private int _lastRenderedOriginY;
 
     static LiveGlassBackdropControl()
     {
@@ -52,10 +55,23 @@ public sealed class LiveGlassBackdropControl : Control
     public PixelPoint? OverrideScreenOrigin { get; set; }
 
     /// <summary>
-    /// Optional callback fired from the compositor thread right after the backdrop slice for this frame
-    /// has been drawn into the GPU surface, allowing phase-locked window movement with zero race jitter.
+    /// Monotonic drag frame sequence paired with <see cref="OverrideScreenOrigin"/> so
+    /// <see cref="AtomicDragCaptureOverlay"/> only commits frames whose backdrop origin matches exactly.
     /// </summary>
-    public Action<PixelPoint>? OnBackdropRendered { get; set; }
+    internal long OverrideFrameSeq { get; set; }
+
+    internal long LastRenderedDragSeq => System.Threading.Volatile.Read(ref _lastRenderedDragSeq);
+
+    internal PixelPoint LastRenderedDragOrigin => new(
+        System.Threading.Volatile.Read(ref _lastRenderedOriginX),
+        System.Threading.Volatile.Read(ref _lastRenderedOriginY));
+
+    internal void RecordRenderedDragFrame(long seq, PixelPoint origin)
+    {
+        System.Threading.Volatile.Write(ref _lastRenderedOriginX, origin.X);
+        System.Threading.Volatile.Write(ref _lastRenderedOriginY, origin.Y);
+        System.Threading.Volatile.Write(ref _lastRenderedDragSeq, seq);
+    }
 
     public LiveGlassBackdropControl()
     {
@@ -102,7 +118,8 @@ public sealed class LiveGlassBackdropControl : Control
                 screenTopLeft,
                 physW,
                 physH,
-                OnBackdropRendered));
+                this,
+                OverrideFrameSeq));
         }
     }
 
@@ -123,20 +140,23 @@ public sealed class LiveGlassBackdropControl : Control
         private readonly PixelPoint _screenTopLeft;
         private readonly double _physW;
         private readonly double _physH;
-        private readonly Action<PixelPoint>? _onRendered;
+        private readonly LiveGlassBackdropControl _owner;
+        private readonly long _frameSeq;
 
         public DirectBackdropDrawOperation(
             Rect bounds,
             PixelPoint screenTopLeft,
             double physW,
             double physH,
-            Action<PixelPoint>? onRendered)
+            LiveGlassBackdropControl owner,
+            long frameSeq)
         {
             _bounds = bounds;
             _screenTopLeft = screenTopLeft;
             _physW = physW;
             _physH = physH;
-            _onRendered = onRendered;
+            _owner = owner;
+            _frameSeq = frameSeq;
         }
 
         public Rect Bounds => _bounds;
@@ -153,15 +173,17 @@ public sealed class LiveGlassBackdropControl : Control
             var canvas = lease.SkCanvas;
             var grContext = lease.GrContext;
 
-            DesktopBackdropService.Shared.DrawRegionToCanvas(
-                canvas,
-                grContext,
-                _screenTopLeft,
-                _physW,
-                _physH,
-                SKRect.Create((float)_bounds.X, (float)_bounds.Y, (float)_bounds.Width, (float)_bounds.Height));
-
-            _onRendered?.Invoke(_screenTopLeft);
+            if (DesktopBackdropService.Shared.DrawRegionToCanvas(
+                    canvas,
+                    grContext,
+                    _screenTopLeft,
+                    _physW,
+                    _physH,
+                    SKRect.Create((float)_bounds.X, (float)_bounds.Y, (float)_bounds.Width, (float)_bounds.Height))
+                && _frameSeq > 0)
+            {
+                _owner.RecordRenderedDragFrame(_frameSeq, _screenTopLeft);
+            }
         }
     }
 }
