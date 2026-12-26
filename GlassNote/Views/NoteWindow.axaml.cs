@@ -181,6 +181,7 @@ public partial class NoteWindow : Window
     private AtomicDragProxy? _dragProxy;
     private bool _atomicDragActive;
     private DispatcherTimer? _dragHandoffTimer;
+    private DispatcherTimer? _retireProxyTimer;
     private long _dragFrameSeq;
     private bool _isDragging;
     private bool _dragFrameScheduled;
@@ -323,6 +324,9 @@ public partial class NoteWindow : Window
             Win32Interop.DisableDwmWindowFrame(_cachedHwnd);
         }
 
+        LiveBackdrop.NoteHandle = CollapsedBackdrop.NoteHandle = DragCopyOverlay.NoteHandle = _cachedHwnd;
+        NoteLayers.Shared.Redraw += OnLayerRedraw;
+        DragCopyOverlay.InvalidateVisual();
         // Register canonical Win32 physical bounds BEFORE registering excluded HWND
         UpdateTrackedBackdropBounds();
         if (_cachedHwnd != IntPtr.Zero)
@@ -341,13 +345,15 @@ public partial class NoteWindow : Window
         _toolbarHideTimer.Stop();
         _snapSaveTimer.Stop();
         _dragHandoffTimer?.Stop();
-        _dragProxy?.Dispose();
-        _dragProxy = null;
+        _retireProxyTimer?.Stop();
+        DesktopBackdropService.Shared.SetInteractiveDrag(_cachedHwnd, false);
+        ReleaseDragProxy();
         if (_cachedHwnd != IntPtr.Zero)
             DesktopBackdropService.Shared.UnregisterExcludedWindow(_cachedHwnd);
         DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
         _coordinator.Storage.DatabaseChanged -= OnCoordinatorDataChanged;
         _coordinator.StateChanged -= OnCoordinatorDataChanged;
+        NoteLayers.Shared.Redraw -= OnLayerRedraw;
         DesktopBackdropService.Shared.FrameUpdated -= OnBackdropFrameUpdated;
         SyncWindowGeometryToModel();
 
@@ -370,6 +376,20 @@ public partial class NoteWindow : Window
     private void UpdateTrackedBackdropBounds()
     {
         DesktopBackdropService.Shared.RegisterWindowBounds(GetHashCode(), GetPhysicalWindowBounds(), _cachedHwnd);
+    }
+
+    private bool _dragLayerDirty;
+
+    private void OnLayerRedraw(IntPtr handle)
+    {
+        if (handle != _cachedHwnd || !IsVisible) return;
+        if (_isDragging)
+        {
+            _dragLayerDirty = _atomicDragActive;
+            return;
+        }
+        InvalidateGlassVisuals();
+        DragCopyOverlay.InvalidateVisual();
     }
 
     private void OnBackdropFrameUpdated(PixelRect dirtyScreenRect)
@@ -478,7 +498,7 @@ public partial class NoteWindow : Window
         int pad = (int)Math.Round(OuterMargin * scale);
         int w = Math.Max(16, (int)Math.Round((Width - OuterMargin * 2) * scale));
         int h = Math.Max(16, (int)Math.Round((Height - OuterMargin * 2) * scale));
-        return DesktopBackdropService.Shared.SampleRegionLuminance(
+        return DesktopBackdropService.Shared.SampleRegionLuminance(_cachedHwnd,
             new PixelRect(Position.X + pad, Position.Y + pad, w, h));
     }
 
@@ -490,7 +510,7 @@ public partial class NoteWindow : Window
         int innerH = Math.Max(16, (int)Math.Round((Height - OuterMargin * 2) * scale));
         int stripH = Math.Max(12, (int)Math.Round(56 * scale));
         int stripY = Position.Y + pad + Math.Max(0, innerH - stripH - (int)Math.Round(10 * scale));
-        return DesktopBackdropService.Shared.SampleRegionLuminance(
+        return DesktopBackdropService.Shared.SampleRegionLuminance(_cachedHwnd,
             new PixelRect(Position.X + pad + innerW / 6, stripY, Math.Max(16, innerW * 2 / 3), stripH));
     }
 
@@ -826,9 +846,11 @@ public partial class NoteWindow : Window
         if (_dragHandoffTimer is { IsEnabled: true })
         {
             _dragHandoffTimer.Stop();
-            DesktopBackdropService.Shared.SetInteractiveDrag(false);
+            DesktopBackdropService.Shared.SetInteractiveDrag(_cachedHwnd, false);
         }
+        _retireProxyTimer?.Stop();
         _isDragging = true;
+        _dragLayerDirty = false;
         _atomicDragActive = false;
         System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 0);
         _cachedHwnd = _cachedHwnd != IntPtr.Zero ? _cachedHwnd : (TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
@@ -837,7 +859,7 @@ public partial class NoteWindow : Window
         _lastDragAppliedPos = Position;
         _snapSaveTimer.Stop();
 
-        DesktopBackdropService.Shared.SetInteractiveDrag(true);
+        DesktopBackdropService.Shared.SetInteractiveDrag(_cachedHwnd, true);
         e.Pointer.Capture(captureTarget ?? this);
         ScheduleDragFrame();
     }
@@ -890,40 +912,48 @@ public partial class NoteWindow : Window
         {
             int targetX = _dragStartWinPos.X + (cur.X - _dragStartCursorPx.X);
             int targetY = _dragStartWinPos.Y + (cur.Y - _dragStartCursorPx.Y);
-            var targetPos = new PixelPoint(targetX, targetY);
-
-            if (targetPos != _lastDragRequestedPos)
-            {
-                if (!_atomicDragActive)
-                {
-                    _dragProxy ??= new AtomicDragProxy();
-                    _dragProxy.PrepareShow(_note.IsPinned);
-                    _atomicDragActive = true;
-                }
-
-                _lastDragRequestedPos = targetPos;
-                double scale = RenderScaling > 0 ? RenderScaling : 1.0;
-                int padPx = (int)Math.Round(OuterMargin * scale);
-                var origin = new PixelPoint(targetX + padPx, targetY + padPx);
-                long seq = ++_dragFrameSeq;
-
-                var activeBackdrop = _note.IsCollapsed ? CollapsedBackdrop : LiveBackdrop;
-                activeBackdrop.OverrideFrameSeq = seq;
-                activeBackdrop.OverrideScreenOrigin = origin;
-
-                DragCopyOverlay.SetAtomicDrag(_dragProxy!, activeBackdrop, seq, origin, targetPos, OnAtomicDragFrameCommitted);
-
-                System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 1);
-                _dragRenderIssuedMs = DragClock.ElapsedMilliseconds;
-                WindowRootGrid.InvalidateVisual();
-                InvalidateGlassVisuals();
-                DragCopyOverlay.InvalidateVisual();
-            }
+            RenderDragFrame(new PixelPoint(targetX, targetY));
         }
 
         // Keep locked to display VSync while pointer button stays held
         if (_isDragging)
             ScheduleDragFrame();
+    }
+
+    private void RenderDragFrame(PixelPoint targetPos)
+    {
+        if (targetPos != _lastDragRequestedPos || _dragLayerDirty)
+        {
+            _dragLayerDirty = false;
+            if (!_atomicDragActive)
+            {
+                if (_dragProxy is null)
+                {
+                    _dragProxy = new AtomicDragProxy();
+                    DesktopBackdropService.Shared.RegisterExcludedWindow(_dragProxy.Handle);
+                }
+                _dragProxy.PrepareShow(_note.IsPinned);
+                _atomicDragActive = true;
+            }
+
+            _lastDragRequestedPos = targetPos;
+            double scale = RenderScaling > 0 ? RenderScaling : 1.0;
+            int padPx = (int)Math.Round(OuterMargin * scale);
+            var origin = new PixelPoint(targetPos.X + padPx, targetPos.Y + padPx);
+            long seq = ++_dragFrameSeq;
+
+            var activeBackdrop = _note.IsCollapsed ? CollapsedBackdrop : LiveBackdrop;
+            activeBackdrop.OverrideFrameSeq = seq;
+            activeBackdrop.OverrideScreenOrigin = origin;
+
+            DragCopyOverlay.SetAtomicDrag(_dragProxy!, activeBackdrop, seq, origin, targetPos, OnAtomicDragFrameCommitted);
+
+            System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 1);
+            _dragRenderIssuedMs = DragClock.ElapsedMilliseconds;
+            WindowRootGrid.InvalidateVisual();
+            InvalidateGlassVisuals();
+            DragCopyOverlay.InvalidateVisual();
+        }
     }
 
     private void OnAtomicDragFrameCommitted()
@@ -957,7 +987,7 @@ public partial class NoteWindow : Window
         if (!_atomicDragActive)
         {
             DragCopyOverlay.SetOff();
-            DesktopBackdropService.Shared.SetInteractiveDrag(false);
+            DesktopBackdropService.Shared.SetInteractiveDrag(_cachedHwnd, false);
             return;
         }
 
@@ -992,15 +1022,38 @@ public partial class NoteWindow : Window
         DragCopyOverlay.InvalidateVisual();
     }
 
+    private void ReleaseDragProxy()
+    {
+        if (_dragProxy is null) return;
+        DesktopBackdropService.Shared.UnregisterExcludedWindow(_dragProxy.Handle);
+        _dragProxy.Dispose();
+        _dragProxy = null;
+    }
+
     private void OnDragHandoffTick(object? sender, EventArgs e)
     {
         _dragHandoffTimer?.Stop();
         if (_isDragging) return;
         _dragProxy?.Hide();
+        if (_dragProxy != null)
+        {
+            // Retire the hidden DComp window on its creating UI thread.
+            if (_retireProxyTimer == null)
+            {
+                _retireProxyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+                _retireProxyTimer.Tick += (_, _) =>
+                {
+                    _retireProxyTimer.Stop();
+                    if (_isDragging || _atomicDragActive) return;
+                    ReleaseDragProxy();
+                };
+            }
+            _retireProxyTimer.Start();
+        }
         _atomicDragActive = false;
         DragCopyOverlay.SetOff();
         DesktopBackdropService.Shared.NotifyNoteRepositioned();
-        DesktopBackdropService.Shared.SetInteractiveDrag(false);
+        DesktopBackdropService.Shared.SetInteractiveDrag(_cachedHwnd, false);
         EvaluateAdaptiveContrast(force: false);
     }
 
@@ -1015,7 +1068,7 @@ public partial class NoteWindow : Window
         _resizeStartWinPos = Position;
         _resizeStartW = Width;
         _resizeStartH = Height;
-        DesktopBackdropService.Shared.SetInteractiveDrag(true);
+        DesktopBackdropService.Shared.SetInteractiveDrag(_cachedHwnd, true);
         e.Pointer.Capture(edgeCtrl);
         UpdateChromeVisibility();
     }
@@ -1114,7 +1167,7 @@ public partial class NoteWindow : Window
         LiveBackdrop.OverrideScreenOrigin = null;
         UpdateTrackedBackdropBounds();
         DesktopBackdropService.Shared.NotifyNoteRepositioned();
-        DesktopBackdropService.Shared.SetInteractiveDrag(false);
+        DesktopBackdropService.Shared.SetInteractiveDrag(_cachedHwnd, false);
         SyncWindowGeometryToModel();
         _coordinator.Storage.ScheduleSave(notifyUi: false);
         EvaluateAdaptiveContrast(force: false);

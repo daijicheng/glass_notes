@@ -59,6 +59,7 @@ public sealed class LiveGlassBackdropControl : Control
     /// <see cref="AtomicDragCaptureOverlay"/> only commits frames whose backdrop origin matches exactly.
     /// </summary>
     internal long OverrideFrameSeq { get; set; }
+    internal System.IntPtr NoteHandle { get; set; }
 
     internal long LastRenderedDragSeq => System.Threading.Volatile.Read(ref _lastRenderedDragSeq);
 
@@ -142,6 +143,7 @@ public sealed class LiveGlassBackdropControl : Control
         private readonly double _physH;
         private readonly LiveGlassBackdropControl _owner;
         private readonly long _frameSeq;
+        private readonly System.IntPtr _hwnd;
 
         public DirectBackdropDrawOperation(
             Rect bounds,
@@ -156,6 +158,7 @@ public sealed class LiveGlassBackdropControl : Control
             _physW = physW;
             _physH = physH;
             _owner = owner;
+            _hwnd = owner.NoteHandle;
             _frameSeq = frameSeq;
         }
 
@@ -174,15 +177,17 @@ public sealed class LiveGlassBackdropControl : Control
             var grContext = lease.GrContext;
 
             if (DesktopBackdropService.Shared.DrawRegionToCanvas(
+                    _hwnd,
                     canvas,
                     grContext,
                     _screenTopLeft,
                     _physW,
                     _physH,
-                    SKRect.Create((float)_bounds.X, (float)_bounds.Y, (float)_bounds.Width, (float)_bounds.Height))
-                && _frameSeq > 0)
+                    SKRect.Create((float)_bounds.X, (float)_bounds.Y, (float)_bounds.Width, (float)_bounds.Height)))
             {
-                _owner.RecordRenderedDragFrame(_frameSeq, _screenTopLeft);
+                NoteLayers.Shared.Draw(_hwnd, canvas, _screenTopLeft, _physW, _physH,
+                    SKRect.Create((float)_bounds.X, (float)_bounds.Y, (float)_bounds.Width, (float)_bounds.Height));
+                if (_frameSeq > 0) _owner.RecordRenderedDragFrame(_frameSeq, _screenTopLeft);
             }
         }
     }

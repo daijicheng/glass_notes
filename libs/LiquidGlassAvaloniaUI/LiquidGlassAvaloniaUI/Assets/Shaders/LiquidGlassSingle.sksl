@@ -459,6 +459,8 @@ half4 main(float2 coord) {
         ));
 
     float3 outRgb;
+    float whiteRim = 0.0;
+    float spectralShift = 0.0;
     if (edgeFactor <= 0.0) {
         outRgb = unpremulRgb(u_blurredBg.eval(coord));
         outRgb = mix(outRgb, u_tint.rgb, u_tint.a * 0.8);
@@ -489,6 +491,16 @@ half4 main(float2 coord) {
 
         // Basic tint
         outRgb = mix(blurredPixel, u_tint.rgb, u_tint.a * 0.8);
+
+        // On near-white backgrounds the three refracted samples converge to white.
+        // Use their spatial separation to spread the rim shadow instead. Gate on
+        // the source before glare, so a highlight on dark glass cannot trigger it.
+        if (useDisp && u_refDispersion > 7.0 && insideDistance < 5.0) {
+            float white = min(blurredPixel.r, min(blurredPixel.g, blurredPixel.b));
+            whiteRim = smoothstep(0.78, 0.97, white) * smoothstep(7.0, 11.0, u_refDispersion)
+                     * (1.0 - smoothstep(3.5, 5.0, insideDistance));
+            spectralShift = min(1.35 * length(offB - offR), 1.5);
+        }
 
         // Exact Fresnel rim (CIE LCH)
         if (u_refFresnelFactor > 0.0001 && u_refFresnelRange > 0.01) {
@@ -529,7 +541,15 @@ half4 main(float2 coord) {
     }
 
     // Apply dark edge AFTER Fresnel & Glare so bright plateau stays crisp
-    outRgb *= (1.0 - clamp(darkEdgeOpacity, 0.0, 1.0));
+    outRgb *= (1.0 - clamp(darkEdgeOpacity, 0.0, 1.0) * (1.0 - 0.90 * whiteRim));
+    if (whiteRim > 0.0) {
+        // Stagger absorption in DIPs: a cool outer glint and a warm inner fringe.
+        float3 centers = float3(0.35) + spectralShift * float3(0.0, 0.95, 1.9);
+        float3 delta = (float3(insideDistance) - centers) / max(0.95, aaHalf);
+        float3 absorption = exp(-delta * delta) * float3(0.58, 0.36, 0.44);
+        outRgb = min(outRgb, float3(1.0)) *
+                 (1.0 - absorption * whiteRim * (0.72 + 0.28 * rimShade));
+    }
 
     // Share silhouette coverage with bright rim including AA fringe
     float coverage = 1.0 - smoothstep(-aaHalf, aaHalf, dDip);

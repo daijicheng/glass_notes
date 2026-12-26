@@ -259,6 +259,8 @@ internal sealed unsafe class AtomicDragProxy : IDisposable
 
     private bool _useDirectComposition;
 
+    internal IntPtr Handle => _hwnd;
+
     public AtomicDragProxy()
     {
         EnsureWindowClass();

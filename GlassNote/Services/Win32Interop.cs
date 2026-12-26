@@ -522,6 +522,52 @@ internal static class Win32Interop
         return topToBottom;
     }
 
+    internal static NoteLayers.Layer[] ReadNoteStack(
+        System.Collections.Generic.List<(IntPtr Hwnd, Avalonia.PixelRect Bounds)> notes)
+    {
+        if (notes.Count < 2) return Array.Empty<NoteLayers.Layer>();
+        var layers = new System.Collections.Generic.List<NoteLayers.Layer>();
+        int found = 0;
+        int lastNote = -1;
+        var cls = new StringBuilder(64);
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+                (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
+                return true;
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == (uint)Environment.ProcessId)
+            {
+                foreach (var note in notes)
+                {
+                    if (note.Hwnd != hwnd) continue;
+                    lastNote = layers.Count;
+                    layers.Add(new(hwnd, note.Bounds, true));
+                    found++;
+                    break;
+                }
+                return found < notes.Count;
+            }
+            if (found == 0 || !TryGetWindowExtendedFrameBounds(hwnd, out var rect)) return true;
+            if ((GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 &&
+                GetLayeredWindowAttributes(hwnd, out uint _, out byte alpha, out uint flags) &&
+                (flags & LWA_ALPHA) != 0 && alpha == 0) return true;
+            cls.Clear();
+            if (GetClassName(hwnd, cls, cls.Capacity) > 0 &&
+                cls.ToString() is "Progman" or "WorkerW") return true;
+            foreach (var note in notes)
+            {
+                if (!rect.Intersects(note.Bounds)) continue;
+                layers.Add(new(hwnd, rect, false));
+                break;
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (found < 2) return Array.Empty<NoteLayers.Layer>();
+        layers.RemoveRange(lastNote + 1, layers.Count - lastNote - 1);
+        return layers.ToArray();
+    }
+
     public static void ApplyStickyWindowStyle(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return;

@@ -129,10 +129,34 @@ public sealed class AppCoordinator : IDisposable
     public NoteWindow CreateAndOpenNote(GlassStyleKind? styleOverride = null, NoteWindow? nearWindow = null)
     {
         var note = Storage.CreateNewNote(styleOverride);
-        if (nearWindow is not null)
+        nearWindow ??= _lastActiveWindow ?? _openWindows.Values.FirstOrDefault();
+        if (nearWindow is not null && nearWindow.Screens.ScreenFromWindow(nearWindow) is { } screen)
         {
-            note.X = nearWindow.Position.X + 36;
-            note.Y = nearWindow.Position.Y + 36;
+            var area = screen.WorkingArea;
+            var scale = screen.Scaling;
+            int width = (int)Math.Ceiling((note.Width + 16) * scale);
+            int height = (int)Math.Ceiling((note.Height + 16) * scale);
+            int right = Math.Max(area.X, area.Right - width);
+            int bottom = Math.Max(area.Y, area.Bottom - height);
+            int gap = (int)Math.Ceiling(8 * scale);
+            var occupied = _openWindows.Values.Where(w => w.IsVisible)
+                .Select(w => new PixelRect(w.Position, PixelSize.FromSize(new Size(w.Width, w.Height), w.RenderScaling)))
+                .ToArray();
+            // Prefer a free spot near the source. Cascade only when the screen is crowded.
+            var origin = nearWindow.Position;
+            var xs = occupied.SelectMany(r => new[] { r.Right + gap, r.X - width - gap })
+                .Append(origin.X).Append(area.X).Append(right).Distinct();
+            var ys = occupied.SelectMany(r => new[] { r.Bottom + gap, r.Y - height - gap })
+                .Append(origin.Y).Append(area.Y).Append(bottom).Distinct().ToArray();
+            var candidates = from x in xs from y in ys
+                             where x >= area.X && x <= right && y >= area.Y && y <= bottom
+                             where !occupied.Any(r => r.Intersects(new PixelRect(x, y, width, height)))
+                             orderby Math.Abs(x - origin.X) + Math.Abs(y - origin.Y)
+                             select new PixelPoint(x, y);
+            var position = candidates.FirstOrDefault(new PixelPoint(
+                Math.Clamp(origin.X + 36, area.X, right), Math.Clamp(origin.Y + 36, area.Y, bottom)));
+            note.X = position.X;
+            note.Y = position.Y;
         }
         return OpenNoteWindow(note, activate: true);
     }

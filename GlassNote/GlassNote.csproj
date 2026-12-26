@@ -35,4 +35,7 @@
     <ProjectReference Include="..\libs\LiquidGlassAvaloniaUI\LiquidGlassAvaloniaUI\LiquidGlassAvaloniaUI.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="GlassNote.Perf" />
+  </ItemGroup>
 </Project>

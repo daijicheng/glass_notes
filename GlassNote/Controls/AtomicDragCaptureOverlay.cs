@@ -11,8 +11,8 @@ using SkiaSharp;
 namespace GlassNote.Controls;
 
 /// <summary>
-/// Zero-overhead final overlay placed as the last child of a NoteWindow root Grid.
-/// - In <see cref="CaptureMode.Off"/> (idle/normal): exits immediately with zero allocations.
+/// Final overlay placed as the last child of a NoteWindow root Grid.
+/// - In normal mode, publish the finished surface when another note can sample it.
 /// - In <see cref="CaptureMode.AtomicDrag"/>: enforces 4 strict anti-flicker guards before committing
 ///   to <see cref="AtomicDragProxy"/> via DirectComposition:
 ///     1. One-shot commit token (retained SceneGraph can never replay the same draw op twice).
@@ -32,6 +32,7 @@ public sealed class AtomicDragCaptureOverlay : Control
         HandoffOnce = 2
     }
 
+    internal IntPtr NoteHandle { get; set; }
     private readonly object _stateLock = new();
     private CaptureMode _mode = CaptureMode.Off;
     private AtomicDragProxy? _proxy;
@@ -108,8 +109,6 @@ public sealed class AtomicDragCaptureOverlay : Control
         lock (_stateLock)
         {
             mode = _mode;
-            if (mode == CaptureMode.Off)
-                return;
 
             proxy = _proxy;
             backdrop = _activeBackdrop;
@@ -135,9 +134,30 @@ public sealed class AtomicDragCaptureOverlay : Control
             context.Custom(new AtomicCaptureDrawOp(
                 bounds, proxy, backdrop, frameSeq, expectedOrigin, targetPos, onCommitted));
         }
-        else if (mode == CaptureMode.HandoffOnce)
+        else
         {
-            context.Custom(new HandoffNotifyDrawOp(bounds, onHandoff));
+            if (NoteHandle != IntPtr.Zero)
+                context.Custom(new PublishDrawOp(bounds, NoteHandle));
+            if (mode == CaptureMode.HandoffOnce)
+                context.Custom(new HandoffNotifyDrawOp(bounds, onHandoff));
+        }
+    }
+
+    private sealed class PublishDrawOp(Rect bounds, IntPtr handle) : ICustomDrawOperation
+    {
+        public Rect Bounds => bounds;
+        public void Dispose() { }
+        public bool Equals(ICustomDrawOperation? other) => false;
+        public bool HitTest(Point p) => false;
+        public void Render(ImmediateDrawingContext context)
+        {
+            bool publish = NoteLayers.Shared.NeedsFrame(handle);
+            if (!publish) return;
+            var feature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
+            if (feature is null) return;
+            using var lease = feature.Lease();
+            if (lease.SkSurface is not { } surface) return;
+            NoteLayers.Shared.Publish(handle, surface);
         }
     }
 
@@ -207,7 +227,8 @@ public sealed class AtomicDragCaptureOverlay : Control
 
                 if (isFullFrame && seqMatches && Interlocked.Exchange(ref _committed, 1) == 0)
                 {
-                    _proxy.CommitAtomicFrame(surface, _targetPos);
+                    if (_proxy.CommitAtomicFrame(surface, _targetPos))
+                        NoteLayers.Shared.Publish(_backdrop.NoteHandle, surface, _targetPos);
                     didCommit = true;
                 }
             }

@@ -131,6 +131,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         public float[]? Fp16ToNormLinearLut;
         public byte[]? Fp16ToSrgbFastLut;
         public bool HasCapturedOnce;
+        public long LastReadbackMs;
         public int Width => Bounds.Width;
         public int Height => Bounds.Height;
 
@@ -344,6 +345,14 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         }
     }
 
+    internal void ReleaseIdleReadbacks(long idleMs)
+    {
+        long now = Environment.TickCount64;
+        foreach (var slot in _outputs)
+            if (slot.StagingTexture != IntPtr.Zero && now - slot.LastReadbackMs >= idleMs)
+                SafeRelease(ref slot.StagingTexture);
+    }
+
     private static bool EnsureStagingTexture(OutputSlot slot, uint width, uint height, uint format)
     {
         if (slot.StagingTexture != IntPtr.Zero &&
@@ -517,6 +526,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     if (fullyCoveredByNote && slot.HasCapturedOnce && !forceFullFrame)
                         continue;
 
+                    slot.LastReadbackMs = Environment.TickCount64;
                     if (!EnsureStagingTexture(slot, tdesc.Width, tdesc.Height, tdesc.Format))
                         continue;
 

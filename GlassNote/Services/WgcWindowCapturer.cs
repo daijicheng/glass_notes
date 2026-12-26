@@ -194,10 +194,17 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         return true;
     }
 
+    private long _lastReadbackMs;
+
     public void PruneIdleSessions(long maxIdleMs = 4000)
     {
-        if (_sessions.Count == 0) return;
         long now = _clock.ElapsedMilliseconds;
+        if (_stagingTex != IntPtr.Zero && now - _lastReadbackMs >= 15000)
+        {
+            SafeRelease(ref _stagingTex);
+            _stagingW = _stagingH = 0;
+        }
+        if (_sessions.Count == 0) return;
         List<IntPtr>? dead = null;
         foreach (var kv in _sessions)
         {
@@ -487,6 +494,7 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         int iw = x1 - x0;
         int ih = y1 - y0;
         if (iw <= 0 || ih <= 0) return false;
+        _lastReadbackMs = _clock.ElapsedMilliseconds;
         if (!EnsureStagingTexture((uint)iw, (uint)ih))
             return false;
 
