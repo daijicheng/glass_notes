@@ -117,6 +117,7 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     private bool _disposed;
     private int _currentWidth;
     private int _currentHeight;
+    private IntPtr[]? _lastExcludedHwnds;
 
     // Active synchronous capture target (written during MagSetWindowSource callback on the same thread)
     private byte[]? _targetBuffer;
@@ -206,20 +207,32 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
     {
         if (!IsAvailable) return false;
 
-        int count = excludedHwnds.Length;
+        int count = Math.Min(excludedHwnds.Length, MaxExcludedWindows);
+        if (_lastExcludedHwnds is not null && _lastExcludedHwnds.Length == count)
+        {
+            bool same = true;
+            for (int i = 0; i < count; i++)
+            {
+                if (_lastExcludedHwnds[i] != excludedHwnds[i])
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) return true;
+        }
+
         if (count == 0)
         {
+            _lastExcludedHwnds = Array.Empty<IntPtr>();
             return MagSetWindowFilterList(_magHwnd, MW_FILTERMODE_EXCLUDE, 0, null);
         }
 
-        if (count > MaxExcludedWindows)
-        {
-            var trimmed = new IntPtr[MaxExcludedWindows];
-            Array.Copy(excludedHwnds, trimmed, MaxExcludedWindows);
-            return MagSetWindowFilterList(_magHwnd, MW_FILTERMODE_EXCLUDE, MaxExcludedWindows, trimmed);
-        }
-
-        return MagSetWindowFilterList(_magHwnd, MW_FILTERMODE_EXCLUDE, count, excludedHwnds);
+        var copy = new IntPtr[count];
+        Array.Copy(excludedHwnds, copy, count);
+        bool ok = MagSetWindowFilterList(_magHwnd, MW_FILTERMODE_EXCLUDE, count, copy);
+        if (ok) _lastExcludedHwnds = copy;
+        return ok;
     }
 
     /// <summary>
@@ -322,8 +335,8 @@ internal sealed unsafe class MagDesktopCapturer : IDisposable
             // the excluded underlying pixels are bit-identical -> skip copy & break any feedback loop!
             if (!changed)
             {
-                int stepY = Math.Max(1, Math.Min(8, copyH / 4));
-                int stepX = Math.Max(1, Math.Min(8, copyW / 4));
+                int stepY = Math.Max(1, Math.Min(6, copyH / 4));
+                int stepX = Math.Max(1, Math.Min(6, copyW / 4));
                 for (int row = 0; row < copyH && !changed; row += stepY)
                 {
                     byte* sRow = srcBase + (long)row * srcStride;

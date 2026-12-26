@@ -104,7 +104,7 @@ public partial class NotesDrawerWindow : Window
 
     private void UpdateTrackedBackdropBounds()
     {
-        DesktopBackdropService.Shared.RegisterWindowBounds(GetHashCode(), GetPhysicalWindowBounds());
+        DesktopBackdropService.Shared.RegisterWindowBounds(GetHashCode(), GetPhysicalWindowBounds(), _cachedHwnd);
     }
 
     private void OnBackdropFrameUpdated(PixelRect dirtyScreenRect)

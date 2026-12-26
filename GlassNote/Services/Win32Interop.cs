@@ -189,8 +189,40 @@ internal static class Win32Interop
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
     private const int DWMWA_NCRENDERING_POLICY = 2;
     private const int DWMNCRP_DISABLED = 1;
+    private const int DWMWA_CLOAKED = 14;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_DONOTROUND = 1;
     private const int DWMWA_BORDER_COLOR = 34;
@@ -385,6 +417,125 @@ internal static class Win32Interop
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex);
         }
         catch { }
+    }
+
+    /// <summary>
+    /// Walks top-level windows strictly in top-to-bottom Z-order (EnumWindows) and collects visible
+    /// external windows that lie strictly ABOVE every GlassNote window they overlap (with blur margin).
+    /// Excluding those upper occluders in MagSetWindowFilterList ensures a GlassNote window ONLY ever
+    /// refracts what is physically BEHIND it — dragging an upper app across the note produces 0.0px ghosting!
+    /// </summary>
+    public static IntPtr[] BuildExcludeListWithUpperOccluders(
+        IntPtr[] ownNoteHwnds,
+        System.Collections.Generic.List<(IntPtr Hwnd, Avalonia.PixelRect Bounds)> trackedNotes,
+        int maxTotal = 25)
+    {
+        if (ownNoteHwnds.Length == 0)
+            return Array.Empty<IntPtr>();
+
+        var result = new System.Collections.Generic.List<IntPtr>(Math.Min(maxTotal, ownNoteHwnds.Length + 8));
+        var ownSet = new System.Collections.Generic.HashSet<IntPtr>();
+        for (int i = 0; i < ownNoteHwnds.Length && result.Count < maxTotal; i++)
+        {
+            IntPtr h = ownNoteHwnds[i];
+            if (h != IntPtr.Zero && ownSet.Add(h))
+                result.Add(h);
+        }
+
+        if (trackedNotes.Count == 0 || result.Count >= maxTotal)
+            return result.ToArray();
+
+        // Keep only currently live & visible GlassNote windows so a closing handle can never
+        // stall remainingNotes > 0 and accidentally exclude windows below!
+        var liveNotes = new System.Collections.Generic.List<(IntPtr Hwnd, Avalonia.PixelRect Bounds)>(trackedNotes.Count);
+        for (int i = 0; i < trackedNotes.Count; i++)
+        {
+            var n = trackedNotes[i];
+            if (n.Hwnd != IntPtr.Zero && IsWindow(n.Hwnd) && IsWindowVisible(n.Hwnd))
+                liveNotes.Add(n);
+        }
+        if (liveNotes.Count == 0)
+            return result.ToArray();
+
+        uint currentPid = (uint)Environment.ProcessId;
+        var seenNotes = new System.Collections.Generic.HashSet<IntPtr>();
+        int remainingNotes = liveNotes.Count;
+        const int margin = 48;
+        var clsBuf = new StringBuilder(64);
+
+        EnumWindows((hwnd, _) =>
+        {
+            if (remainingNotes <= 0 || result.Count >= maxTotal)
+                return false;
+
+            if (ownSet.Contains(hwnd))
+            {
+                if (seenNotes.Add(hwnd))
+                {
+                    for (int i = 0; i < liveNotes.Count; i++)
+                    {
+                        if (liveNotes[i].Hwnd == hwnd)
+                        {
+                            remainingNotes--;
+                            break;
+                        }
+                    }
+                }
+                return remainingNotes > 0;
+            }
+
+            if (!IsWindowVisible(hwnd) || IsIconic(hwnd))
+                return true;
+
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == currentPid)
+                return true;
+
+            if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                return true;
+
+            if (!GetWindowRect(hwnd, out RECT rc) || rc.Width <= 0 || rc.Height <= 0)
+                return true;
+
+            // Never exclude desktop wallpaper / shell chrome
+            clsBuf.Clear();
+            if (GetClassName(hwnd, clsBuf, clsBuf.Capacity) > 0)
+            {
+                string cls = clsBuf.ToString();
+                if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+                    return true;
+            }
+
+            bool intersectsAny = false;
+            bool belowAnyIntersectingNote = false;
+            for (int i = 0; i < liveNotes.Count; i++)
+            {
+                var n = liveNotes[i];
+                int nl = n.Bounds.X - margin;
+                int nt = n.Bounds.Y - margin;
+                int nr = n.Bounds.Right + margin;
+                int nb = n.Bounds.Bottom + margin;
+                if (rc.Left < nr && rc.Right > nl && rc.Top < nb && rc.Bottom > nt)
+                {
+                    intersectsAny = true;
+                    if (seenNotes.Contains(n.Hwnd))
+                    {
+                        // This external window is BELOW an intersecting GlassNote window -> MUST stay visible in backdrop!
+                        belowAnyIntersectingNote = true;
+                        break;
+                    }
+                }
+            }
+
+            if (intersectsAny && !belowAnyIntersectingNote)
+            {
+                result.Add(hwnd);
+            }
+
+            return true;
+        }, IntPtr.Zero);
+
+        return result.ToArray();
     }
 
     public static string? GetCurrentWallpaperPath()

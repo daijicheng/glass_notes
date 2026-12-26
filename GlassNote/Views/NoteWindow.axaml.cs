@@ -242,7 +242,11 @@ public partial class NoteWindow : Window
         PointerEntered += OnWindowPointerEntered;
         PointerExited += OnWindowPointerExited;
         Deactivated += OnWindowDeactivated;
-        Activated += (_, _) => UpdateChromeVisibility();
+        Activated += (_, _) =>
+        {
+            UpdateChromeVisibility();
+            DesktopBackdropService.Shared.RequestNoteRegionRefresh();
+        };
 
         AddHandler(KeyDownEvent, OnGlobalPreviewKeyDown, RoutingStrategies.Tunnel);
         ContentScroll.AddHandler(PointerWheelChangedEvent, OnSmoothScrollWheel, RoutingStrategies.Tunnel);
@@ -304,7 +308,7 @@ public partial class NoteWindow : Window
 
     private void UpdateTrackedBackdropBounds()
     {
-        DesktopBackdropService.Shared.RegisterWindowBounds(GetHashCode(), GetPhysicalWindowBounds());
+        DesktopBackdropService.Shared.RegisterWindowBounds(GetHashCode(), GetPhysicalWindowBounds(), _cachedHwnd);
     }
 
     private void OnBackdropFrameUpdated(PixelRect dirtyScreenRect)
@@ -516,6 +520,7 @@ public partial class NoteWindow : Window
             BtnPin.BorderThickness = new Thickness(0.8);
             IconPin.Fill = _useLightText ? Brush("#CBD5E1") : Brush("#334155");
         }
+        DesktopBackdropService.Shared.RequestNoteRegionRefresh();
     }
 
     // =========================================================================
@@ -542,6 +547,7 @@ public partial class NoteWindow : Window
         PalettePopover.IsVisible = false;
         if (!_isPointerInside)
             UpdateChromeVisibility();
+        DesktopBackdropService.Shared.RequestNoteRegionRefresh();
     }
 
     private bool IsChromeShown() =>
