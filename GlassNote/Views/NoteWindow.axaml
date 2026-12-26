@@ -15,6 +15,7 @@
         CanResize="False"
         Icon="/Assets/app_icon.ico">
 
+    <Grid x:Name="WindowRootGrid" Background="{x:Null}">
     <!-- 8px transparent perimeter; ShadowIntensity=0 removes rectangular BackdropEffect corner triangles completely -->
     <Grid x:Name="OuterFrame" Margin="8" Background="{x:Null}">
 
@@ -562,5 +563,8 @@
                 </Border>
             </glass:LiquidGlassSurface>
         </Grid>
+    </Grid>
+    <!-- Zero-overhead atomic UpdateLayeredWindow drag proxy capture overlay (inactive outside drag) -->
+    <controls:AtomicDragCaptureOverlay x:Name="DragCopyOverlay" IsHitTestVisible="False"/>
     </Grid>
 </Window>

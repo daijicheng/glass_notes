@@ -22,6 +22,8 @@ namespace GlassNote.Views;
 
 public partial class NoteWindow : Window
 {
+    private Grid WindowRootGrid = null!;
+    private AtomicDragCaptureOverlay DragCopyOverlay = null!;
     private Grid ExpandedRoot = null!;
     private Grid EditorViewLayer = null!;
     private ThemeVariantScope ManageThemeScope = null!;
@@ -91,6 +93,8 @@ public partial class NoteWindow : Window
     private void InitializeComponent()
     {
         AvaloniaXamlLoader.Load(this);
+        WindowRootGrid = this.FindControl<Grid>(nameof(WindowRootGrid))!;
+        DragCopyOverlay = this.FindControl<AtomicDragCaptureOverlay>(nameof(DragCopyOverlay))!;
         ExpandedRoot = this.FindControl<Grid>(nameof(ExpandedRoot))!;
         EditorViewLayer = this.FindControl<Grid>(nameof(EditorViewLayer))!;
         ManageThemeScope = this.FindControl<ThemeVariantScope>(nameof(ManageThemeScope))!;
@@ -175,12 +179,15 @@ public partial class NoteWindow : Window
     private double _resizeStartH;
     private bool _resizeFrameScheduled;
 
-    // Custom VSync-locked phase-aligned direct window drag state:
-    // renders the new glass backdrop FIRST and commits Win32 SetWindowPos right as the GPU frame submits,
-    // eliminating the 1-2 frame race jitter between HWND motion and SwapChain Present!
+    // Atomic zero-desync drag state:
+    // NoteWindow stays stationary during drag while rendering each target frame into AtomicDragProxy
+    // via Win32 UpdateLayeredWindow (single kernel transaction for BOTH (X,Y) and premultiplied pixels!).
+    private AtomicDragProxy? _dragProxy;
+    private bool _atomicDragActive;
+    private DispatcherTimer? _dragHandoffTimer;
     private bool _isDragging;
     private bool _dragFrameScheduled;
-    private bool _dragRenderInFlight;
+    private int _dragRenderInFlight;
     private long _dragRenderIssuedMs;
     private IntPtr _cachedHwnd;
     private Win32Interop.POINT _dragStartCursorPx;
@@ -336,6 +343,9 @@ public partial class NoteWindow : Window
         _idleFadeTimer.Stop();
         _toolbarHideTimer.Stop();
         _snapSaveTimer.Stop();
+        _dragHandoffTimer?.Stop();
+        _dragProxy?.Dispose();
+        _dragProxy = null;
         if (_cachedHwnd != IntPtr.Zero)
             DesktopBackdropService.Shared.UnregisterExcludedWindow(_cachedHwnd);
         DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
@@ -822,16 +832,15 @@ public partial class NoteWindow : Window
             return;
 
         e.Handled = true;
+        _dragHandoffTimer?.Stop();
         _isDragging = true;
-        _dragRenderInFlight = false;
+        _atomicDragActive = false;
+        System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 0);
         _cachedHwnd = _cachedHwnd != IntPtr.Zero ? _cachedHwnd : (TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
         _dragStartWinPos = Position;
         _lastDragRequestedPos = Position;
         _lastDragAppliedPos = Position;
         _snapSaveTimer.Stop();
-
-        var activeBackdrop = _note.IsCollapsed ? CollapsedBackdrop : LiveBackdrop;
-        activeBackdrop.OnBackdropRendered = OnDragBackdropRendered;
 
         DesktopBackdropService.Shared.SetInteractiveDrag(true);
         e.Pointer.Capture(captureTarget ?? this);
@@ -870,17 +879,16 @@ public partial class NoteWindow : Window
         _dragFrameScheduled = false;
         if (!_isDragging) return;
 
-        // Backpressure guard: wait for the in-flight GPU frame to render before moving/issuing next frame
-        // (with a 36ms safety timeout so drag never stalls if a frame is occluded).
-        if (_dragRenderInFlight)
+        // Backpressure guard: wait for the in-flight GPU frame to finish its atomic UpdateLayeredWindow
+        // commit before issuing the next frame (28ms safety timeout so drag never stalls).
+        if (System.Threading.Volatile.Read(ref _dragRenderInFlight) != 0)
         {
-            if (DragClock.ElapsedMilliseconds - _dragRenderIssuedMs < 36)
+            if (DragClock.ElapsedMilliseconds - _dragRenderIssuedMs < 28)
             {
                 ScheduleDragFrame();
                 return;
             }
-            _dragRenderInFlight = false;
-            ApplyDraggedWindowPosition(_lastDragRequestedPos);
+            System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 0);
         }
 
         if (Win32Interop.GetCursorPos(out var cur))
@@ -891,6 +899,13 @@ public partial class NoteWindow : Window
 
             if (targetPos != _lastDragRequestedPos)
             {
+                if (!_atomicDragActive)
+                {
+                    _dragProxy ??= new AtomicDragProxy();
+                    _dragProxy.PrepareShow(_note.IsPinned);
+                    _atomicDragActive = true;
+                }
+
                 _lastDragRequestedPos = targetPos;
                 double scale = RenderScaling > 0 ? RenderScaling : 1.0;
                 int padPx = (int)Math.Round(OuterMargin * scale);
@@ -901,11 +916,13 @@ public partial class NoteWindow : Window
                 else
                     LiveBackdrop.OverrideScreenOrigin = origin;
 
-                // Issue the GPU glass render FIRST; OnDragBackdropRendered commits MoveWindowFast right as
-                // this frame submits to DWM so window motion & backdrop texture lock into the same VSync!
-                _dragRenderInFlight = true;
+                DragCopyOverlay.SetAtomicDrag(_dragProxy!, targetPos, OnAtomicDragFrameCommitted);
+
+                System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 1);
                 _dragRenderIssuedMs = DragClock.ElapsedMilliseconds;
+                WindowRootGrid.InvalidateVisual();
                 InvalidateGlassVisuals();
+                DragCopyOverlay.InvalidateVisual();
             }
         }
 
@@ -914,15 +931,9 @@ public partial class NoteWindow : Window
             ScheduleDragFrame();
     }
 
-    private void OnDragBackdropRendered(PixelPoint renderedOrigin)
+    private void OnAtomicDragFrameCommitted()
     {
-        if (!_isDragging) return;
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (!_isDragging) return;
-            _dragRenderInFlight = false;
-            ApplyDraggedWindowPosition(_lastDragRequestedPos);
-        }, DispatcherPriority.Send);
+        System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 0);
     }
 
     private void ApplyDraggedWindowPosition(PixelPoint targetPos)
@@ -940,7 +951,7 @@ public partial class NoteWindow : Window
         if (!_isDragging) return;
         _isDragging = false;
         _dragFrameScheduled = false;
-        _dragRenderInFlight = false;
+        System.Threading.Interlocked.Exchange(ref _dragRenderInFlight, 0);
         pointer?.Capture(null);
 
         LiveBackdrop.OnBackdropRendered = null;
@@ -948,8 +959,14 @@ public partial class NoteWindow : Window
         LiveBackdrop.OverrideScreenOrigin = null;
         CollapsedBackdrop.OverrideScreenOrigin = null;
 
-        // Commit final window position & register updated bounds BEFORE releasing interactive drag freeze
-        // so background DXGI NEVER wakes up with stale old-position bounds!
+        if (!_atomicDragActive)
+        {
+            DragCopyOverlay.SetOff();
+            DesktopBackdropService.Shared.SetInteractiveDrag(false);
+            return;
+        }
+
+        // Move stationary (currently transparent!) NoteWindow ONCE to final target position
         ApplyDraggedWindowPosition(_lastDragRequestedPos);
 
         _isApplyingGeometry = true;
@@ -958,12 +975,37 @@ public partial class NoteWindow : Window
 
         SnapToScreenEdgesIfClose();
         UpdateTrackedBackdropBounds();
-        DesktopBackdropService.Shared.NotifyNoteRepositioned();
-        DesktopBackdropService.Shared.SetInteractiveDrag(false);
-
         SyncWindowGeometryToModel();
         _coordinator.Storage.ScheduleSave(notifyUi: false);
+
+        // Render 1 normal visible frame on NoteWindow; hide the atomic proxy cleanly after DWM latches (25ms)
+        DragCopyOverlay.SetHandoffOnce(() =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_isDragging) return;
+                _dragHandoffTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(25) };
+                _dragHandoffTimer.Tick -= OnDragHandoffTick;
+                _dragHandoffTimer.Tick += OnDragHandoffTick;
+                _dragHandoffTimer.Stop();
+                _dragHandoffTimer.Start();
+            }, DispatcherPriority.Send);
+        });
+
+        WindowRootGrid.InvalidateVisual();
         InvalidateGlassVisuals();
+        DragCopyOverlay.InvalidateVisual();
+    }
+
+    private void OnDragHandoffTick(object? sender, EventArgs e)
+    {
+        _dragHandoffTimer?.Stop();
+        if (_isDragging) return;
+        _dragProxy?.Hide();
+        _atomicDragActive = false;
+        DragCopyOverlay.SetOff();
+        DesktopBackdropService.Shared.NotifyNoteRepositioned();
+        DesktopBackdropService.Shared.SetInteractiveDrag(false);
         EvaluateAdaptiveContrast(force: false);
     }
 
