@@ -165,6 +165,7 @@ public partial class NoteWindow : Window
 
     private static readonly GlassStyleKind[] AllStyles =
     {
+        GlassStyleKind.Lens,
         GlassStyleKind.Clear,
         GlassStyleKind.Regular,
         GlassStyleKind.Amber,
@@ -454,8 +455,10 @@ public partial class NoteWindow : Window
     {
         surface.Preset = r.BasePreset;
         surface.BlurRadius = isCompactPill ? Math.Min(r.BlurRadius, 18.0) : r.BlurRadius;
-        surface.RefractionThickness = r.RefractionThickness;
-        surface.RefractionDistance = r.RefractionDistance;
+        surface.BlurEdge = r.BlurEdge;
+        surface.RefractionThickness = isCompactPill ? Math.Min(r.RefractionThickness, 18.0) : r.RefractionThickness;
+        surface.RefractionDistance = isCompactPill ? Math.Min(r.RefractionDistance, 0.045) : r.RefractionDistance;
+        surface.IndexOfRefraction = r.IndexOfRefraction;
         surface.Dispersion = r.Dispersion;
         surface.Tint = r.Tint;
         surface.GlareIntensity = r.GlareIntensity;

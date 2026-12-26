@@ -13,7 +13,8 @@ public enum GlassStyleKind
     Regular,
     Amber,
     Frosted,
-    Dark
+    Dark,
+    Lens
 }
 
 public enum NoteBlockKind
@@ -146,7 +147,9 @@ public readonly record struct GlassNoteRecipe(
     Color Tint,
     double GlareIntensity,
     double FresnelIntensity,
-    bool PreferLightText);
+    bool PreferLightText,
+    bool BlurEdge = true,
+    double IndexOfRefraction = 1.42);
 
 public static class GlassStyleMetadata
 {
@@ -204,6 +207,20 @@ public static class GlassStyleMetadata
             FresnelIntensity: 0.24,
             PreferLightText: true),
 
+        // High-refraction crystal water-drop optical lens (sharp unblurred edge meniscus + chromatic dispersion!)
+        GlassStyleKind.Lens => new(
+            BasePreset: LiquidGlassPreset.Lens,
+            BlurRadius: 6.0,
+            RefractionThickness: 28.0,
+            RefractionDistance: 0.07,
+            Dispersion: 11.0,
+            Tint: Color.FromArgb(14, 255, 255, 255),
+            GlareIntensity: 0.95,
+            FresnelIntensity: 0.30,
+            PreferLightText: false,
+            BlurEdge: false,
+            IndexOfRefraction: 1.50),
+
         // Refined light-mist translucent crystal (never raw 1px plastic wrap or edge striping!)
         GlassStyleKind.Clear => new(
             BasePreset: LiquidGlassPreset.Regular,
@@ -225,6 +242,7 @@ public static class GlassStyleMetadata
 
     public static string GetDisplayName(GlassStyleKind kind) => kind switch
     {
+        GlassStyleKind.Lens => "水滴透镜 Lens",
         GlassStyleKind.Clear => "轻雾晶透 Clear",
         GlassStyleKind.Regular => "深海冰蓝 Glacier",
         GlassStyleKind.Amber => "暖琥珀 Amber",
@@ -235,6 +253,7 @@ public static class GlassStyleMetadata
 
     public static Color GetSwatchColor(GlassStyleKind kind) => kind switch
     {
+        GlassStyleKind.Lens => Color.Parse("#67E8F9"),
         GlassStyleKind.Clear => Color.Parse("#CBD5E1"),
         GlassStyleKind.Regular => Color.Parse("#3B82F6"),
         GlassStyleKind.Amber => Color.Parse("#FCD34D"),
@@ -249,9 +268,9 @@ public static class GlassStyleMetadata
     /// </summary>
     public static bool ShouldUseLightText(GlassStyleKind kind, double backdropLuminance, bool adaptive)
     {
-        var recipe = GetRecipe(kind);
         if (kind is GlassStyleKind.Dark or GlassStyleKind.Regular) return true;
         if (kind is GlassStyleKind.Frosted or GlassStyleKind.Amber) return false;
+        if (kind == GlassStyleKind.Lens) return !adaptive || backdropLuminance < 0.56;
         // Clear adapts gracefully on ultra-bright pages while staying crisp white on medium/dark wallpapers
         return !adaptive || backdropLuminance < 0.72;
     }
