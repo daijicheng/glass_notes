@@ -84,7 +84,6 @@ public sealed class NoteStorageService : IDisposable
                 Settings = new AppSettings
                 {
                     DefaultStyle = GlassStyleKind.Dark,
-                    AllowScreenCapture = false,
                     AutoStart = Win32Interop.IsAutoStartEnabled(),
                     AdaptiveTextContrast = true
                 },

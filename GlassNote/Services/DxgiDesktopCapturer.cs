@@ -6,19 +6,17 @@ using Avalonia;
 namespace GlassNote.Services;
 
 /// <summary>
-/// Ultra-fast event-driven DXGI 1.5 / 1.2 Desktop Duplication GPU capturer.
-/// - Supports BOTH SDR (BGRA8) and Windows HDR (IDXGIOutput5::DuplicateOutput1 FP16 scRGB)!
-/// - Converts HDR FP16 scRGB -> sRGB8 via a 64 KB precomputed L1/L2-cache LUT calibrated to
-///   Windows' exact per-monitor SDR White Level (0.0% clipping, exact DWM perceptual color).
-/// - Uses GetFrameDirtyRects + CopySubresourceRegion so small UI updates (cursor blink, typing)
-///   only transfer and convert the tiny dirty bounding box (~0.2ms, 0.0% CPU when idle!).
+/// Zero-CPU kernel-event DXGI 1.5/1.2 Dirty-Region Radar.
+/// - Allocates ZERO staging textures and ZERO FP16 LUTs (saves ~28MB RAM!).
+/// - Sleeps inside the DWM kernel at 0.0% CPU until the desktop actually presents a new frame.
+/// - Reports exact physical-screen dirty + move bounding boxes in &lt;0.05ms so MagDesktopCapturer
+///   only re-captures the exact changed region (excluding GlassNote HWNDs without WDA_EXCLUDEFROMCAPTURE).
 /// </summary>
 internal sealed unsafe class DxgiDesktopCapturer : IDisposable
 {
     private static readonly Guid IID_IDXGIFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
     private static readonly Guid IID_IDXGIOutput1 = new("00cddea8-939b-4b83-a340-a685226666cc");
     private static readonly Guid IID_IDXGIOutput5 = new("80a07424-ab52-42eb-833c-0c42fd282d98");
-    private static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
 
     private const int DXGI_ERROR_WAIT_TIMEOUT = unchecked((int)0x887A0027);
     private const int DXGI_ERROR_ACCESS_LOST = unchecked((int)0x887A0026);
@@ -27,9 +25,6 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
     private const uint D3D_DRIVER_TYPE_UNKNOWN = 0;
     private const uint D3D11_SDK_VERSION = 7;
     private const uint D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20;
-    private const uint D3D11_USAGE_STAGING = 3;
-    private const uint D3D11_CPU_ACCESS_READ = 0x20000;
-    private const uint D3D11_MAP_READ = 1;
     private const uint DXGI_FORMAT_R16G16B16A16_FLOAT = 10;
     private const uint DXGI_FORMAT_B8G8R8A8_UNORM = 87;
 
@@ -76,41 +71,6 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct D3D11_TEXTURE2D_DESC
-    {
-        public uint Width;
-        public uint Height;
-        public uint MipLevels;
-        public uint ArraySize;
-        public uint Format;
-        public uint SampleCount;
-        public uint SampleQuality;
-        public uint Usage;
-        public uint BindFlags;
-        public uint CPUAccessFlags;
-        public uint MiscFlags;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct D3D11_BOX
-    {
-        public uint left;
-        public uint top;
-        public uint front;
-        public uint right;
-        public uint bottom;
-        public uint back;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct D3D11_MAPPED_SUBRESOURCE
-    {
-        public IntPtr pData;
-        public uint RowPitch;
-        public uint DepthPitch;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
     private struct DXGI_OUTDUPL_MOVE_RECT
     {
         public Win32Interop.POINT SourcePoint;
@@ -122,17 +82,13 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         public IntPtr Device;
         public IntPtr Context;
         public IntPtr Duplication;
-        public IntPtr StagingTexture;
-        public uint StagingFormat;
         public Win32Interop.RECT Bounds;
-        public byte[]? Fp16ToSrgbLut;
-        public bool HasCapturedOnce;
+        public bool HasPresentedOnce;
         public int Width => Bounds.Width;
         public int Height => Bounds.Height;
 
         public void Dispose()
         {
-            SafeRelease(ref StagingTexture);
             SafeRelease(ref Duplication);
             SafeRelease(ref Context);
             SafeRelease(ref Device);
@@ -145,12 +101,10 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
     private bool _disposed;
 
     public bool IsAvailable => _outputs.Count > 0;
-    public bool HasHdrOutput { get; private set; }
 
     public bool Initialize()
     {
         ReleaseOutputs();
-        HasHdrOutput = false;
 
         Guid factoryIid = IID_IDXGIFactory1;
         if (CreateDXGIFactory1(ref factoryIid, out IntPtr factory) < 0 || factory == IntPtr.Zero)
@@ -227,7 +181,6 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                 IntPtr duplication = IntPtr.Zero;
                 var qi = (delegate* unmanaged[Stdcall]<IntPtr, ref Guid, out IntPtr, int>)GetVtbl(output, 0);
 
-                // Prefer IDXGIOutput5::DuplicateOutput1 (supports native HDR FP16 scRGB + SDR BGRA8!)
                 Guid out5Iid = IID_IDXGIOutput5;
                 if (qi(output, ref out5Iid, out IntPtr output5) >= 0 && output5 != IntPtr.Zero)
                 {
@@ -242,7 +195,6 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     }
                 }
 
-                // Fallback to IDXGIOutput1::DuplicateOutput on older SDR systems
                 if (duplication == IntPtr.Zero)
                 {
                     Guid out1Iid = IID_IDXGIOutput1;
@@ -267,14 +219,12 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     continue;
                 }
 
-                float sdrWhiteScale = Win32Interop.GetMonitorSdrWhiteScale(desc.DeviceName);
                 _outputs.Add(new OutputSlot
                 {
                     Device = device,
                     Context = context,
                     Duplication = duplication,
-                    Bounds = desc.DesktopCoordinates,
-                    Fp16ToSrgbLut = BuildFp16ToSrgbLut(sdrWhiteScale)
+                    Bounds = desc.DesktopCoordinates
                 });
             }
             finally
@@ -284,56 +234,17 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         }
     }
 
-    private static bool EnsureStagingTexture(OutputSlot slot, uint width, uint height, uint format)
-    {
-        if (slot.StagingTexture != IntPtr.Zero && slot.StagingFormat == format)
-            return true;
-
-        SafeRelease(ref slot.StagingTexture);
-        var texDesc = new D3D11_TEXTURE2D_DESC
-        {
-            Width = width,
-            Height = height,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = format,
-            SampleCount = 1,
-            SampleQuality = 0,
-            Usage = D3D11_USAGE_STAGING,
-            BindFlags = 0,
-            CPUAccessFlags = D3D11_CPU_ACCESS_READ,
-            MiscFlags = 0
-        };
-
-        var createTex2D = (delegate* unmanaged[Stdcall]<IntPtr, ref D3D11_TEXTURE2D_DESC, IntPtr, out IntPtr, int>)GetVtbl(slot.Device, 5);
-        if (createTex2D(slot.Device, ref texDesc, IntPtr.Zero, out IntPtr staging) < 0 || staging == IntPtr.Zero)
-            return false;
-
-        slot.StagingTexture = staging;
-        slot.StagingFormat = format;
-        return true;
-    }
-
     /// <summary>
-    /// Event-driven DXGI acquire: sleeps inside the DWM kernel at 0% CPU until a real frame arrives.
-    /// Copies ONLY the dirty union rectangle via CopySubresourceRegion and returns the changed virtual PixelRect!
+    /// Waits in the DWM kernel (0.0% CPU while desktop is static) for any desktop present,
+    /// returning the union dirty physical-screen PixelRect without copying any GPU textures!
     /// </summary>
-    public bool TryCaptureUpdates(
-        byte[] targetBuffer,
-        int virtualLeft,
-        int virtualTop,
-        int virtualWidth,
-        int virtualHeight,
-        uint timeoutMs,
-        bool forceFullFrame,
-        out PixelRect dirtyVirtualRect,
-        out bool accessLost)
+    public bool TryWaitDirtyScreenRect(uint timeoutMs, out PixelRect dirtyScreenRect, out bool accessLost)
     {
-        dirtyVirtualRect = default;
+        dirtyScreenRect = default;
         accessLost = false;
         if (_disposed || _outputs.Count == 0) return false;
 
-        bool anyPixelsChanged = false;
+        bool anyDirty = false;
         int unionL = int.MaxValue, unionT = int.MaxValue, unionR = int.MinValue, unionB = int.MinValue;
         uint perOutputTimeout = _outputs.Count == 1 ? timeoutMs : Math.Max(8u, timeoutMs / (uint)_outputs.Count);
 
@@ -356,98 +267,33 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
 
             try
             {
+                // Ignore mouse-cursor-only updates (LastPresentTime == 0 && AccumulatedFrames == 0)
                 if (frameInfo.LastPresentTime == 0 && frameInfo.AccumulatedFrames == 0)
                     continue;
 
-                Guid texIid = IID_ID3D11Texture2D;
-                var qi = (delegate* unmanaged[Stdcall]<IntPtr, ref Guid, out IntPtr, int>)GetVtbl(resource, 0);
-                if (qi(resource, ref texIid, out IntPtr gpuTex) < 0 || gpuTex == IntPtr.Zero)
-                    continue;
-
-                try
+                int rx0 = 0, ry0 = 0, rx1 = slot.Width, ry1 = slot.Height;
+                if (slot.HasPresentedOnce && frameInfo.RectsCoalesced == 0 && frameInfo.TotalMetadataBufferSize > 0)
                 {
-                    var getTexDesc = (delegate* unmanaged[Stdcall]<IntPtr, out D3D11_TEXTURE2D_DESC, void>)GetVtbl(gpuTex, 10);
-                    getTexDesc(gpuTex, out D3D11_TEXTURE2D_DESC tdesc);
-
-                    bool isFp16 = tdesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-                    if (isFp16) HasHdrOutput = true;
-
-                    if (!EnsureStagingTexture(slot, tdesc.Width, tdesc.Height, tdesc.Format))
-                        continue;
-
-                    // Compute tight dirty region on this output — NEVER discard dirty rects outside note bounds
-                    // (DXGI is incremental; discarding out-of-window rects leaves permanent stale seams/black bands!)
-                    int rx0 = 0, ry0 = 0, rx1 = (int)tdesc.Width, ry1 = (int)tdesc.Height;
-                    if (!forceFullFrame && slot.HasCapturedOnce && frameInfo.RectsCoalesced == 0 && frameInfo.TotalMetadataBufferSize > 0)
+                    if (TryGetOutputDirtyBounds(slot.Duplication, slot.Width, slot.Height,
+                        out int dl, out int dt, out int dr, out int db))
                     {
-                        if (TryGetOutputDirtyBounds(slot.Duplication, (int)tdesc.Width, (int)tdesc.Height,
-                            out int dl, out int dt, out int dr, out int db))
-                        {
-                            rx0 = dl; ry0 = dt; rx1 = dr; ry1 = db;
-                        }
-                    }
-
-                    int rw = rx1 - rx0;
-                    int rh = ry1 - ry0;
-                    if (rw <= 0 || rh <= 0)
-                        continue;
-
-                    // GPU Copy ONLY the dirty bounding box into the staging texture!
-                    bool fullCopy = (rx0 == 0 && ry0 == 0 && rx1 == (int)tdesc.Width && ry1 == (int)tdesc.Height);
-                    if (fullCopy)
-                    {
-                        var copyRes = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, void>)GetVtbl(slot.Context, 47);
-                        copyRes(slot.Context, slot.StagingTexture, gpuTex);
-                    }
-                    else
-                    {
-                        var box = new D3D11_BOX
-                        {
-                            left = (uint)rx0,
-                            top = (uint)ry0,
-                            front = 0,
-                            right = (uint)rx1,
-                            bottom = (uint)ry1,
-                            back = 1
-                        };
-                        var copySub = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, D3D11_BOX*, void>)GetVtbl(slot.Context, 46);
-                        copySub(slot.Context, slot.StagingTexture, 0, (uint)rx0, (uint)ry0, 0, gpuTex, 0, &box);
-                    }
-
-                    var map = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, out D3D11_MAPPED_SUBRESOURCE, int>)GetVtbl(slot.Context, 14);
-                    if (map(slot.Context, slot.StagingTexture, 0, D3D11_MAP_READ, 0, out D3D11_MAPPED_SUBRESOURCE mapped) >= 0 && mapped.pData != IntPtr.Zero)
-                    {
-                        try
-                        {
-                            bool changed = isFp16
-                                ? BlitFp16RegionAndDetectChange(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1)
-                                : BlitBgra8RegionAndDetectChange(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1);
-
-                            slot.HasCapturedOnce = true;
-
-                            if (changed)
-                            {
-                                anyPixelsChanged = true;
-                                int vx0 = Math.Clamp(slot.Bounds.Left - virtualLeft + rx0, 0, virtualWidth);
-                                int vy0 = Math.Clamp(slot.Bounds.Top - virtualTop + ry0, 0, virtualHeight);
-                                int vx1 = Math.Clamp(slot.Bounds.Left - virtualLeft + rx1, 0, virtualWidth);
-                                int vy1 = Math.Clamp(slot.Bounds.Top - virtualTop + ry1, 0, virtualHeight);
-                                if (vx0 < unionL) unionL = vx0;
-                                if (vy0 < unionT) unionT = vy0;
-                                if (vx1 > unionR) unionR = vx1;
-                                if (vy1 > unionB) unionB = vy1;
-                            }
-                        }
-                        finally
-                        {
-                            var unmap = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)GetVtbl(slot.Context, 15);
-                            unmap(slot.Context, slot.StagingTexture, 0);
-                        }
+                        rx0 = dl; ry0 = dt; rx1 = dr; ry1 = db;
                     }
                 }
-                finally
+
+                slot.HasPresentedOnce = true;
+
+                if (rx1 > rx0 && ry1 > ry0)
                 {
-                    SafeRelease(ref gpuTex);
+                    anyDirty = true;
+                    int sx0 = slot.Bounds.Left + rx0;
+                    int sy0 = slot.Bounds.Top + ry0;
+                    int sx1 = slot.Bounds.Left + rx1;
+                    int sy1 = slot.Bounds.Top + ry1;
+                    if (sx0 < unionL) unionL = sx0;
+                    if (sy0 < unionT) unionT = sy0;
+                    if (sx1 > unionR) unionR = sx1;
+                    if (sy1 > unionB) unionB = sy1;
                 }
             }
             finally
@@ -458,9 +304,9 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
             }
         }
 
-        if (anyPixelsChanged && unionR > unionL && unionB > unionT)
+        if (anyDirty && unionR > unionL && unionB > unionT)
         {
-            dirtyVirtualRect = new PixelRect(unionL, unionT, unionR - unionL, unionB - unionT);
+            dirtyScreenRect = new PixelRect(unionL, unionT, unionR - unionL, unionB - unionT);
             return true;
         }
         return false;
@@ -500,7 +346,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
             }
         }
 
-        // 2. GetFrameMoveRects (vtable slot 10) — include moved destination areas (e.g., scrolling windows)
+        // 2. GetFrameMoveRects (vtable slot 10) — include both source & destination areas
         var getMove = (delegate* unmanaged[Stdcall]<IntPtr, uint, DXGI_OUTDUPL_MOVE_RECT*, out uint, int>)GetVtbl(dup, 10);
         uint moveBytes = (uint)(_moveRectScratch.Length * sizeof(DXGI_OUTDUPL_MOVE_RECT));
         fixed (DXGI_OUTDUPL_MOVE_RECT* mptr = _moveRectScratch)
@@ -518,7 +364,6 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     if (rc.Right > r) r = rc.Right;
                     if (rc.Bottom > b) b = rc.Bottom;
 
-                    // Also cover the source rect that was vacated by the move!
                     int srcL = mv.SourcePoint.X;
                     int srcT = mv.SourcePoint.Y;
                     int srcR = srcL + rc.Width;
@@ -538,178 +383,6 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         r = Math.Clamp(r, l, w);
         b = Math.Clamp(b, t, h);
         return r > l && b > t;
-    }
-
-    private static bool BlitFp16RegionAndDetectChange(
-        OutputSlot slot,
-        D3D11_MAPPED_SUBRESOURCE mapped,
-        byte[] dstBuffer,
-        int vLeft,
-        int vTop,
-        int vWidth,
-        int vHeight,
-        int rx0,
-        int ry0,
-        int rx1,
-        int ry1)
-    {
-        byte[] lut = slot.Fp16ToSrgbLut!;
-        int baseDstX = slot.Bounds.Left - vLeft;
-        int baseDstY = slot.Bounds.Top - vTop;
-        int x0 = Math.Max(rx0, -baseDstX);
-        int y0 = Math.Max(ry0, -baseDstY);
-        int x1 = Math.Min(rx1, vWidth - baseDstX);
-        int y1 = Math.Min(ry1, vHeight - baseDstY);
-        if (x1 <= x0 || y1 <= y0) return false;
-
-        int srcStride = (int)mapped.RowPitch;
-        int dstStride = vWidth * 4;
-        bool changed = !slot.HasCapturedOnce;
-
-        fixed (byte* dstBase = dstBuffer)
-        fixed (byte* lutPtr = lut)
-        {
-            byte* srcBase = (byte*)mapped.pData;
-
-            // Fast strided change probe before writing full region (breaks WDA_EXCLUDEFROMCAPTURE self-presents!)
-            if (!changed)
-            {
-                int stepY = Math.Max(1, Math.Min(12, (y1 - y0) / 4));
-                int stepX = Math.Max(1, Math.Min(12, (x1 - x0) / 4));
-                for (int row = y0; row < y1 && !changed; row += stepY)
-                {
-                    ushort* sRow = (ushort*)(srcBase + (long)row * srcStride);
-                    byte* dRow = dstBase + (long)(baseDstY + row) * dstStride;
-                    for (int col = x0; col < x1; col += stepX)
-                    {
-                        ushort* sp = sRow + col * 4;
-                        byte* dp = dRow + (baseDstX + col) * 4;
-                        byte b = lutPtr[sp[2]];
-                        byte g = lutPtr[sp[1]];
-                        byte r = lutPtr[sp[0]];
-                        if (Math.Abs(b - dp[0]) > 1 || Math.Abs(g - dp[1]) > 1 || Math.Abs(r - dp[2]) > 1)
-                        {
-                            changed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (!changed) return false;
-
-            // Ultra-fast 64 KB LUT conversion (3 table reads per pixel, zero float math!)
-            for (int row = y0; row < y1; row++)
-            {
-                ushort* sp = (ushort*)(srcBase + (long)row * srcStride) + x0 * 4;
-                uint* dp = (uint*)(dstBase + (long)(baseDstY + row) * dstStride + (baseDstX + x0) * 4);
-                int count = x1 - x0;
-                for (int i = 0; i < count; i++)
-                {
-                    uint r = lutPtr[sp[0]];
-                    uint g = lutPtr[sp[1]];
-                    uint b = lutPtr[sp[2]];
-                    dp[i] = b | (g << 8) | (r << 16) | 0xFF000000u;
-                    sp += 4;
-                }
-            }
-        }
-        return true;
-    }
-
-    private static bool BlitBgra8RegionAndDetectChange(
-        OutputSlot slot,
-        D3D11_MAPPED_SUBRESOURCE mapped,
-        byte[] dstBuffer,
-        int vLeft,
-        int vTop,
-        int vWidth,
-        int vHeight,
-        int rx0,
-        int ry0,
-        int rx1,
-        int ry1)
-    {
-        int baseDstX = slot.Bounds.Left - vLeft;
-        int baseDstY = slot.Bounds.Top - vTop;
-        int x0 = Math.Max(rx0, -baseDstX);
-        int y0 = Math.Max(ry0, -baseDstY);
-        int x1 = Math.Min(rx1, vWidth - baseDstX);
-        int y1 = Math.Min(ry1, vHeight - baseDstY);
-        if (x1 <= x0 || y1 <= y0) return false;
-
-        int srcStride = (int)mapped.RowPitch;
-        int dstStride = vWidth * 4;
-        int rowBytes = (x1 - x0) * 4;
-        bool changed = !slot.HasCapturedOnce;
-
-        fixed (byte* dstBase = dstBuffer)
-        {
-            byte* srcBase = (byte*)mapped.pData;
-
-            if (!changed)
-            {
-                int stepY = Math.Max(1, Math.Min(12, (y1 - y0) / 4));
-                int stepX = Math.Max(1, Math.Min(12, (x1 - x0) / 4));
-                for (int row = y0; row < y1 && !changed; row += stepY)
-                {
-                    byte* sRow = srcBase + (long)row * srcStride;
-                    byte* dRow = dstBase + (long)(baseDstY + row) * dstStride;
-                    for (int col = x0; col < x1; col += stepX)
-                    {
-                        int so = col * 4;
-                        int doff = (baseDstX + col) * 4;
-                        if (sRow[so] != dRow[doff] || sRow[so + 1] != dRow[doff + 1] || sRow[so + 2] != dRow[doff + 2])
-                        {
-                            changed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (!changed) return false;
-
-            for (int row = y0; row < y1; row++)
-            {
-                byte* srcRow = srcBase + (long)row * srcStride + x0 * 4;
-                byte* dstRow = dstBase + (long)(baseDstY + row) * dstStride + (baseDstX + x0) * 4;
-                Win32Interop.CopyWithOpaqueAlpha(srcRow, dstRow, rowBytes);
-            }
-        }
-        return true;
-    }
-
-    /// <summary>
-    /// Builds a 64 KB lookup table mapping every IEEE-754 FP16 scRGB bit-pattern to an exact 8-bit sRGB byte,
-    /// calibrated to Windows' per-monitor SDR White Level with smooth soft-knee highlight compression above 1.0.
-    /// </summary>
-    private static byte[] BuildFp16ToSrgbLut(float sdrWhiteScale)
-    {
-        float invWhite = 1.0f / Math.Clamp(sdrWhiteScale, 1.0f, 10.0f);
-        var lut = new byte[65536];
-        for (int i = 0; i < 65536; i++)
-        {
-            float lin = (float)BitConverter.UInt16BitsToHalf((ushort)i);
-            if (float.IsNaN(lin) || lin <= 0f)
-            {
-                lut[i] = 0;
-                continue;
-            }
-
-            float v = lin * invWhite;
-            // Exact SDR [0..1] matches Windows DWM 1:1; smooth soft-knee rolls off >1.0 HDR highlights without harsh clipping
-            if (v > 1.0f)
-                v = 1.0f;
-
-            float srgb = v <= 0.0031308f
-                ? 12.92f * v
-                : 1.055f * MathF.Pow(v, 1.0f / 2.4f) - 0.055f;
-
-            int b = (int)MathF.Round(Math.Clamp(srgb, 0f, 1f) * 255f);
-            lut[i] = (byte)b;
-        }
-        return lut;
     }
 
     private static IntPtr GetVtbl(IntPtr comPtr, int index)

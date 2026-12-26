@@ -267,7 +267,7 @@ public partial class NoteWindow : Window
         {
             Win32Interop.ApplyStickyWindowStyle(_cachedHwnd);
             Win32Interop.DisableDwmWindowFrame(_cachedHwnd);
-            Win32Interop.SetExcludeFromCapture(_cachedHwnd, !_coordinator.Storage.Database.Settings.AllowScreenCapture);
+            DesktopBackdropService.Shared.RegisterExcludedWindow(_cachedHwnd);
         }
 
         UpdateTrackedBackdropBounds();
@@ -283,6 +283,8 @@ public partial class NoteWindow : Window
         _idleFadeTimer.Stop();
         _toolbarHideTimer.Stop();
         _snapSaveTimer.Stop();
+        if (_cachedHwnd != IntPtr.Zero)
+            DesktopBackdropService.Shared.UnregisterExcludedWindow(_cachedHwnd);
         DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
         DesktopBackdropService.Shared.FrameUpdated -= OnBackdropFrameUpdated;
         SyncWindowGeometryToModel();
@@ -290,15 +292,6 @@ public partial class NoteWindow : Window
         foreach (var bmp in _imageCache.Values)
             bmp.Dispose();
         _imageCache.Clear();
-    }
-
-    public void ApplyCaptureAffinity(bool excludeFromCapture)
-    {
-        var hwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (hwnd != IntPtr.Zero)
-            Win32Interop.SetExcludeFromCapture(hwnd, excludeFromCapture);
-        InvalidateGlassVisuals();
-        EvaluateAdaptiveContrast(force: true);
     }
 
     private PixelRect GetPhysicalWindowBounds()

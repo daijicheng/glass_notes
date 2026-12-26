@@ -9,9 +9,6 @@ namespace GlassNote.Services;
 
 internal static class Win32Interop
 {
-    public const uint WDA_NONE = 0x00000000;
-    public const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
-
     public const int SM_XVIRTUALSCREEN = 76;
     public const int SM_YVIRTUALSCREEN = 77;
     public const int SM_CXVIRTUALSCREEN = 78;
@@ -162,10 +159,6 @@ internal static class Win32Interop
         public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
         public uint SDRWhiteLevel; // 1000 = 80 nits, 3000 = 240 nits, etc.
     }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -379,19 +372,6 @@ internal static class Win32Interop
         catch { }
 
         return 2.5f;
-    }
-
-    public static bool SetExcludeFromCapture(IntPtr hwnd, bool exclude)
-    {
-        if (hwnd == IntPtr.Zero) return false;
-        try
-        {
-            return SetWindowDisplayAffinity(hwnd, exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
-        }
-        catch
-        {
-            return false;
-        }
     }
 
     public static void ApplyStickyWindowStyle(IntPtr hwnd)

@@ -129,12 +129,12 @@
                         BorderBrush="#20FFFFFF"
                         BorderThickness="1">
                     <Grid ColumnDefinitions="*,Auto,Auto">
-                        <CheckBox x:Name="ChkAllowCapture"
-                                  Content="允许截屏软件拍到"
+                        <CheckBox x:Name="ChkAutoStart"
+                                  Content="开机自动启动"
                                   FontFamily="Microsoft YaHei UI, Segoe UI"
                                   FontSize="12"
                                   Foreground="#CBD5E1"
-                                  IsCheckedChanged="OnAllowCaptureChanged"/>
+                                  IsCheckedChanged="OnAutoStartChanged"/>
 
                         <Button Grid.Column="1"
                                 Content="数据目录"

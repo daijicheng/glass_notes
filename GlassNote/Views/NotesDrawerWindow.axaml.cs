@@ -35,7 +35,7 @@ public partial class NotesDrawerWindow : Window
     private TextBlock BackendBadgeText = null!;
     private TextBox SearchBox = null!;
     private StackPanel NotesListHost = null!;
-    private CheckBox ChkAllowCapture = null!;
+    private CheckBox ChkAutoStart = null!;
 
     private void InitializeComponent()
     {
@@ -45,7 +45,7 @@ public partial class NotesDrawerWindow : Window
         BackendBadgeText = this.FindControl<TextBlock>(nameof(BackendBadgeText))!;
         SearchBox = this.FindControl<TextBox>(nameof(SearchBox))!;
         NotesListHost = this.FindControl<StackPanel>(nameof(NotesListHost))!;
-        ChkAllowCapture = this.FindControl<CheckBox>(nameof(ChkAllowCapture))!;
+        ChkAutoStart = this.FindControl<CheckBox>(nameof(ChkAutoStart))!;
     }
 
     public NotesDrawerWindow()
@@ -76,9 +76,11 @@ public partial class NotesDrawerWindow : Window
     {
         _cachedHwnd = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (_cachedHwnd != IntPtr.Zero)
+        {
             Win32Interop.DisableDwmWindowFrame(_cachedHwnd);
+            DesktopBackdropService.Shared.RegisterExcludedWindow(_cachedHwnd);
+        }
         UpdateTrackedBackdropBounds();
-        ApplyCaptureAffinity(!_coordinator.Storage.Database.Settings.AllowScreenCapture);
         RefreshNotes();
         InvalidateBackdrop();
     }
@@ -86,6 +88,8 @@ public partial class NotesDrawerWindow : Window
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         if (_isDragging) EndDirectDrag(null);
+        if (_cachedHwnd != IntPtr.Zero)
+            DesktopBackdropService.Shared.UnregisterExcludedWindow(_cachedHwnd);
         DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
         _coordinator.Storage.DatabaseChanged -= OnDatabaseChanged;
         _coordinator.StateChanged -= OnDatabaseChanged;
@@ -107,14 +111,6 @@ public partial class NotesDrawerWindow : Window
     {
         if (!IsVisible || _isDragging) return;
         if (!GetPhysicalWindowBounds().Intersects(dirtyScreenRect)) return;
-        InvalidateBackdrop();
-    }
-
-    public void ApplyCaptureAffinity(bool excludeFromCapture)
-    {
-        var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (handle != IntPtr.Zero)
-            Win32Interop.SetExcludeFromCapture(handle, excludeFromCapture);
         InvalidateBackdrop();
     }
 
@@ -140,12 +136,10 @@ public partial class NotesDrawerWindow : Window
     public void RefreshNotes()
     {
         _suppressCheckEvent = true;
-        ChkAllowCapture.IsChecked = _coordinator.Storage.Database.Settings.AllowScreenCapture;
+        ChkAutoStart.IsChecked = _coordinator.Storage.Database.Settings.AutoStart;
         _suppressCheckEvent = false;
 
-        BackendBadgeText.Text = _coordinator.Storage.Database.Settings.AllowScreenCapture
-            ? "· 截屏兼容模式"
-            : $"· {DesktopBackdropService.Shared.ActiveBackendName}";
+        BackendBadgeText.Text = $"· {DesktopBackdropService.Shared.ActiveBackendName}";
 
         string query = SearchBox.Text?.Trim() ?? string.Empty;
         var notes = _coordinator.Storage.Database.Notes
@@ -386,9 +380,9 @@ public partial class NotesDrawerWindow : Window
     private void OnOpenFolderClick(object? sender, RoutedEventArgs e) => _coordinator.OpenDataFolder();
     private void OnExitAppClick(object? sender, RoutedEventArgs e) => _coordinator.Shutdown();
 
-    private void OnAllowCaptureChanged(object? sender, RoutedEventArgs e)
+    private void OnAutoStartChanged(object? sender, RoutedEventArgs e)
     {
         if (_suppressCheckEvent) return;
-        _coordinator.SetAllowScreenCapture(ChkAllowCapture.IsChecked == true);
+        _coordinator.SetAutoStart(ChkAutoStart.IsChecked == true);
     }
 }

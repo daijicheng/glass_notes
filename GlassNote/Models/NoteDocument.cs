@@ -118,7 +118,6 @@ public sealed class NoteDocument
 public sealed class AppSettings
 {
     public GlassStyleKind DefaultStyle { get; set; } = GlassStyleKind.Dark;
-    public bool AllowScreenCapture { get; set; } = false;
     public bool AutoStart { get; set; } = false;
     public bool AdaptiveTextContrast { get; set; } = true;
 }

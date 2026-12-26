@@ -13,7 +13,6 @@ public sealed class App : Application
 {
     private AppCoordinator? _coordinator;
     private TrayIcon? _trayIcon;
-    private NativeMenuItem? _captureToggleItem;
     private NativeMenuItem? _autoStartToggleItem;
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -73,14 +72,6 @@ public sealed class App : Application
 
         menu.Items.Add(new NativeMenuItemSeparator());
 
-        _captureToggleItem = new NativeMenuItem
-        {
-            Header = GetCaptureMenuLabel(_coordinator.Storage.Database.Settings.AllowScreenCapture)
-        };
-        _captureToggleItem.Click += (_, _) =>
-            _coordinator.SetAllowScreenCapture(!_coordinator.Storage.Database.Settings.AllowScreenCapture);
-        menu.Items.Add(_captureToggleItem);
-
         _autoStartToggleItem = new NativeMenuItem
         {
             Header = GetAutoStartMenuLabel(_coordinator.Storage.Database.Settings.AutoStart)
@@ -122,14 +113,9 @@ public sealed class App : Application
     private void RefreshTrayStates()
     {
         if (_coordinator is null) return;
-        if (_captureToggleItem is not null)
-            _captureToggleItem.Header = GetCaptureMenuLabel(_coordinator.Storage.Database.Settings.AllowScreenCapture);
         if (_autoStartToggleItem is not null)
             _autoStartToggleItem.Header = GetAutoStartMenuLabel(_coordinator.Storage.Database.Settings.AutoStart);
     }
-
-    private static string GetCaptureMenuLabel(bool allow) =>
-        allow ? "✓ 允许截屏软件拍到便签（当前：锁帧跨 App 折射）" : "  允许截屏软件拍到便签（当前：全跨 App 实时折射）";
 
     private static string GetAutoStartMenuLabel(bool enabled) =>
         enabled ? "✓ 开机自动启动" : "  开机自动启动";
@@ -137,7 +123,6 @@ public sealed class App : Application
     private static void RunStartupBench(IClassicDesktopStyleApplicationLifetime desktop)
     {
         var coord = new AppCoordinator(desktop);
-        DesktopBackdropService.Shared.Start(false);
         var note = new Models.NoteDocument
         {
             Style = Models.GlassStyleKind.Dark,
@@ -151,6 +136,7 @@ public sealed class App : Application
         var win = new Views.NoteWindow(note, coord) { ShowActivated = false };
         win.Show();
         long shownMs = Program.BootStopwatch.ElapsedMilliseconds;
+        Dispatcher.UIThread.Post(() => DesktopBackdropService.Shared.Start(), DispatcherPriority.Background);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
         timer.Tick += (_, _) =>
         {

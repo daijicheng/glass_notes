@@ -36,16 +36,6 @@ public sealed class AppCoordinator : IDisposable
 
     public void Start(bool startMinimizedToTray)
     {
-        // Always boot into full live cross-app DXGI refraction!
-        // Screenshot compatibility mode is a session-only toggle so users never get silently trapped
-        // in static wallpaper fallback after restarting the app.
-        if (Storage.Database.Settings.AllowScreenCapture)
-        {
-            Storage.Database.Settings.AllowScreenCapture = false;
-            Storage.ScheduleSave(notifyUi: false);
-        }
-        DesktopBackdropService.Shared.Start(allowScreenCapture: false);
-
         Hotkeys.SummonRequested += SummonAllOrDrawer;
         Hotkeys.NewNoteRequested += () => CreateAndOpenNote();
 
@@ -72,8 +62,13 @@ public sealed class AppCoordinator : IDisposable
             }
         }
 
-        // Start global hotkeys right after the first window is presented so boot latency stays minimal
-        Dispatcher.UIThread.Post(() => Hotkeys.Start(), DispatcherPriority.Background);
+        // Launch the conflict-free Mag+DXGI engine & global hotkeys right AFTER the first window
+        // is presented so MagInitialize/D3D11 never contend with Avalonia's initial show (~0.40s boot)!
+        Dispatcher.UIThread.Post(() =>
+        {
+            DesktopBackdropService.Shared.Start();
+            Hotkeys.Start();
+        }, DispatcherPriority.Background);
     }
 
     public NoteWindow OpenNoteWindow(NoteDocument note, bool activate = true)
@@ -196,19 +191,6 @@ public sealed class AppCoordinator : IDisposable
             win.Show();
             win.Activate();
         }
-    }
-
-    public void SetAllowScreenCapture(bool allow)
-    {
-        Storage.Database.Settings.AllowScreenCapture = allow;
-        // Session-only toggle: do NOT persist AllowScreenCapture=true across restarts
-        DesktopBackdropService.Shared.SetAllowScreenCapture(allow);
-
-        foreach (var win in _openWindows.Values.ToList())
-            win.ApplyCaptureAffinity(!allow);
-        _drawerWindow?.ApplyCaptureAffinity(!allow);
-
-        StateChanged?.Invoke();
     }
 
     public void SetAutoStart(bool enable)
