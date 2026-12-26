@@ -16,7 +16,7 @@ public sealed class AppCoordinator : IDisposable
 
     private readonly IClassicDesktopStyleApplicationLifetime? _lifetime;
     private readonly Dictionary<string, NoteWindow> _openWindows = new();
-    private NotesDrawerWindow? _drawerWindow;
+    private NoteWindow? _lastActiveWindow;
     private bool _isShuttingDown;
 
     public NoteStorageService Storage { get; }
@@ -75,8 +75,14 @@ public sealed class AppCoordinator : IDisposable
     {
         if (_openWindows.TryGetValue(note.Id, out var existing))
         {
+            if (existing.IsManageMode)
+                existing.SetManageMode(false);
             existing.Show();
-            if (activate) existing.Activate();
+            if (activate)
+            {
+                _lastActiveWindow = existing;
+                existing.Activate();
+            }
             return existing;
         }
 
@@ -98,6 +104,8 @@ public sealed class AppCoordinator : IDisposable
         win.Closed += (_, _) =>
         {
             _openWindows.Remove(note.Id);
+            if (_lastActiveWindow == win)
+                _lastActiveWindow = _openWindows.Values.FirstOrDefault();
             if (!_isShuttingDown)
             {
                 note.IsOpen = false;
@@ -107,7 +115,11 @@ public sealed class AppCoordinator : IDisposable
         };
 
         win.Show();
-        if (activate) win.Activate();
+        if (activate)
+        {
+            _lastActiveWindow = win;
+            win.Activate();
+        }
 
         Storage.ScheduleSave();
         StateChanged?.Invoke();
@@ -149,11 +161,14 @@ public sealed class AppCoordinator : IDisposable
         StateChanged?.Invoke();
     }
 
+    public void NotifyNoteActivated(NoteWindow win) => _lastActiveWindow = win;
+
     public void ToggleNotesDrawer()
     {
-        if (_drawerWindow is not null && _drawerWindow.IsVisible)
+        var host = GetPreferredManageHostWindow(createIfNone: false);
+        if (host is not null && host.IsVisible && host.IsManageMode)
         {
-            _drawerWindow.Close();
+            host.SetManageMode(false);
             return;
         }
         ShowNotesDrawer();
@@ -161,18 +176,31 @@ public sealed class AppCoordinator : IDisposable
 
     public void ShowNotesDrawer()
     {
-        if (_drawerWindow is not null)
-        {
-            _drawerWindow.RefreshNotes();
-            _drawerWindow.Show();
-            _drawerWindow.Activate();
-            return;
-        }
+        var host = GetPreferredManageHostWindow(createIfNone: true);
+        if (host is null) return;
+        host.Show();
+        host.SetManageMode(true);
+        host.Activate();
+    }
 
-        _drawerWindow = new NotesDrawerWindow(this);
-        _drawerWindow.Closed += (_, _) => _drawerWindow = null;
-        _drawerWindow.Show();
-        _drawerWindow.Activate();
+    private NoteWindow? GetPreferredManageHostWindow(bool createIfNone)
+    {
+        if (_lastActiveWindow is not null && _openWindows.ContainsValue(_lastActiveWindow))
+            return _lastActiveWindow;
+
+        var existing = _openWindows.Values.FirstOrDefault();
+        if (existing is not null)
+            return existing;
+
+        if (!createIfNone)
+            return null;
+
+        var latest = Storage.Database.Notes
+            .Where(n => !n.IsDeleted)
+            .OrderByDescending(n => n.UpdatedAt)
+            .FirstOrDefault() ?? Storage.CreateNewNote();
+
+        return OpenNoteWindow(latest, activate: true);
     }
 
     public void SummonAllOrDrawer()
@@ -225,7 +253,6 @@ public sealed class AppCoordinator : IDisposable
             win.SyncWindowGeometryToModel();
             try { win.Close(); } catch { }
         }
-        _drawerWindow?.Close();
 
         Storage.FlushNow();
         Dispose();

@@ -23,6 +23,21 @@ namespace GlassNote.Views;
 public partial class NoteWindow : Window
 {
     private Grid ExpandedRoot = null!;
+    private Grid EditorViewLayer = null!;
+    private ThemeVariantScope ManageThemeScope = null!;
+    private Border ManageViewLayer = null!;
+    private Button BtnManageBack = null!;
+    private Avalonia.Controls.Shapes.Path IconManageBack = null!;
+    private TextBlock ManageTitleText = null!;
+    private TextBlock ManageVersionText = null!;
+    private Border ManageSearchBoxBorder = null!;
+    private Avalonia.Controls.Shapes.Path IconManageSearch = null!;
+    private TextBox ManageSearchBox = null!;
+    private StackPanel ManageNotesListHost = null!;
+    private Border ManageFooterBorder = null!;
+    private CheckBox ManageChkAutoStart = null!;
+    private Button BtnManageDataFolder = null!;
+    private Button BtnManageExit = null!;
     private LiveGlassBackdropControl LiveBackdrop = null!;
     private LiquidGlassSurface GlassHost = null!;
     private ScrollViewer ContentScroll = null!;
@@ -77,6 +92,21 @@ public partial class NoteWindow : Window
     {
         AvaloniaXamlLoader.Load(this);
         ExpandedRoot = this.FindControl<Grid>(nameof(ExpandedRoot))!;
+        EditorViewLayer = this.FindControl<Grid>(nameof(EditorViewLayer))!;
+        ManageThemeScope = this.FindControl<ThemeVariantScope>(nameof(ManageThemeScope))!;
+        ManageViewLayer = this.FindControl<Border>(nameof(ManageViewLayer))!;
+        BtnManageBack = this.FindControl<Button>(nameof(BtnManageBack))!;
+        IconManageBack = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconManageBack))!;
+        ManageTitleText = this.FindControl<TextBlock>(nameof(ManageTitleText))!;
+        ManageVersionText = this.FindControl<TextBlock>(nameof(ManageVersionText))!;
+        ManageSearchBoxBorder = this.FindControl<Border>(nameof(ManageSearchBoxBorder))!;
+        IconManageSearch = this.FindControl<Avalonia.Controls.Shapes.Path>(nameof(IconManageSearch))!;
+        ManageSearchBox = this.FindControl<TextBox>(nameof(ManageSearchBox))!;
+        ManageNotesListHost = this.FindControl<StackPanel>(nameof(ManageNotesListHost))!;
+        ManageFooterBorder = this.FindControl<Border>(nameof(ManageFooterBorder))!;
+        ManageChkAutoStart = this.FindControl<CheckBox>(nameof(ManageChkAutoStart))!;
+        BtnManageDataFolder = this.FindControl<Button>(nameof(BtnManageDataFolder))!;
+        BtnManageExit = this.FindControl<Button>(nameof(BtnManageExit))!;
         LiveBackdrop = this.FindControl<LiveGlassBackdropControl>(nameof(LiveBackdrop))!;
         GlassHost = this.FindControl<LiquidGlassSurface>(nameof(GlassHost))!;
         ContentScroll = this.FindControl<ScrollViewer>(nameof(ContentScroll))!;
@@ -187,7 +217,11 @@ public partial class NoteWindow : Window
     private bool _toolbarUseLightIcons;
     private bool _isApplyingGeometry;
     private bool _isRebuildingBlocks;
+    private bool _isManageMode;
+    private bool _suppressManageCheckEvent;
     private DateTime _lastHeaderClickUtc = DateTime.MinValue;
+
+    public bool IsManageMode => _isManageMode;
 
     // VSync inertial smooth wheel scrolling state
     private double _wheelTargetOffsetY;
@@ -251,6 +285,7 @@ public partial class NoteWindow : Window
         Deactivated += OnWindowDeactivated;
         Activated += (_, _) =>
         {
+            _coordinator.NotifyNoteActivated(this);
             UpdateChromeVisibility();
             // When user clicks an unpinned note that was behind another app to bring it to front,
             // refresh its backdrop immediately so the newly-underneath app refracts via WGC FP16 HDR!
@@ -264,6 +299,8 @@ public partial class NoteWindow : Window
         ExpandedRoot.AddHandler(DragDrop.DropEvent, OnFilesDropped);
         ExpandedRoot.AddHandler(DragDrop.DragOverEvent, OnFilesDragOver);
 
+        _coordinator.Storage.DatabaseChanged += OnCoordinatorDataChanged;
+        _coordinator.StateChanged += OnCoordinatorDataChanged;
         DesktopBackdropService.Shared.FrameUpdated += OnBackdropFrameUpdated;
 
         RebuildBlocksVisualTree();
@@ -302,6 +339,8 @@ public partial class NoteWindow : Window
         if (_cachedHwnd != IntPtr.Zero)
             DesktopBackdropService.Shared.UnregisterExcludedWindow(_cachedHwnd);
         DesktopBackdropService.Shared.UnregisterWindowBounds(GetHashCode());
+        _coordinator.Storage.DatabaseChanged -= OnCoordinatorDataChanged;
+        _coordinator.StateChanged -= OnCoordinatorDataChanged;
         DesktopBackdropService.Shared.FrameUpdated -= OnBackdropFrameUpdated;
         SyncWindowGeometryToModel();
 
@@ -520,6 +559,8 @@ public partial class NoteWindow : Window
             if (child is Control c && c.Tag is NoteBlock blk)
                 ApplyBlockColors(c, blk);
         }
+
+        ApplyManageModePalette();
     }
 
     private void ApplyPinState()
@@ -573,6 +614,12 @@ public partial class NoteWindow : Window
 
     private void UpdateChromeVisibility()
     {
+        if (_isManageMode)
+        {
+            ResizeGripIndicator.Opacity = (_isPointerInside || IsActive || _resizeDir is not null) ? 0.75 : 0.0;
+            return;
+        }
+
         bool show = IsChromeShown();
         if (show)
         {
@@ -697,6 +744,8 @@ public partial class NoteWindow : Window
                     _note.Width = Math.Max(MinNoteWidth, Width - OuterMargin * 2);
                     _note.Height = Math.Max(MinNoteHeight, Height - OuterMargin * 2);
                 }
+                if (_isManageMode)
+                    SetManageMode(false);
                 PalettePopover.IsVisible = false;
                 ExpandedRoot.IsVisible = false;
                 CollapsedRoot.IsVisible = true;
@@ -1087,7 +1136,315 @@ public partial class NoteWindow : Window
         _coordinator.CreateAndOpenNote(_note.Style, nearWindow: this);
 
     private void OnOpenDrawerClick(object? sender, RoutedEventArgs e) =>
-        _coordinator.ShowNotesDrawer();
+        SetManageMode(true);
+
+    public void ToggleManageMode() => SetManageMode(!_isManageMode);
+
+    public void SetManageMode(bool active)
+    {
+        if (active && _note.IsCollapsed)
+            ToggleCollapse();
+
+        if (_isManageMode == active)
+        {
+            if (active) RefreshManageNotesList();
+            return;
+        }
+
+        _isManageMode = active;
+        if (active)
+        {
+            PalettePopover.IsVisible = false;
+            _toolbarHideTimer.Stop();
+            ManageSearchBox.Text = string.Empty;
+            ApplyManageModePalette();
+            RefreshManageNotesList();
+
+            EditorViewLayer.Opacity = 0;
+            EditorViewLayer.IsVisible = false;
+            ManageViewLayer.IsVisible = true;
+            ManageViewLayer.Opacity = 1;
+        }
+        else
+        {
+            ManageViewLayer.Opacity = 0;
+            ManageViewLayer.IsVisible = false;
+            EditorViewLayer.IsVisible = true;
+            EditorViewLayer.Opacity = 1;
+        }
+
+        UpdateChromeVisibility();
+        InvalidateGlassVisuals();
+    }
+
+    private void OnCoordinatorDataChanged()
+    {
+        if (!_isManageMode) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_isManageMode)
+                RefreshManageNotesList();
+        });
+    }
+
+    private void ApplyManageModePalette()
+    {
+        bool dark = _useLightText;
+        ManageThemeScope.RequestedThemeVariant = dark
+            ? Avalonia.Styling.ThemeVariant.Dark
+            : Avalonia.Styling.ThemeVariant.Light;
+
+        // Subtle frosted veil preserves live Liquid Glass refraction while keeping all text crisp
+        ManageViewLayer.Background = Brush(dark ? "#5C0E131D" : "#78F8FAFC");
+        BtnManageBack.Background = Brush(dark ? "#24FFFFFF" : "#1C0F172A");
+        IconManageBack.Stroke = Brush(dark ? "#E2E8F0" : "#1E293B");
+        ManageTitleText.Foreground = Brush(dark ? "#F8FAFC" : "#0F172A");
+        ManageVersionText.Foreground = Brush(dark ? "#CBD5E1" : "#475569");
+
+        ManageSearchBoxBorder.Background = Brush(dark ? "#22FFFFFF" : "#160F172A");
+        ManageSearchBoxBorder.BorderBrush = Brush(dark ? "#36FFFFFF" : "#280F172A");
+        IconManageSearch.Stroke = Brush(dark ? "#CBD5E1" : "#475569");
+        ManageSearchBox.Foreground = Brush(dark ? "#F8FAFC" : "#0F172A");
+        ManageSearchBox.PlaceholderForeground = Brush(dark ? "#B8CBD5E1" : "#99475569");
+        ManageSearchBox.CaretBrush = Brush(dark ? "#38BDF8" : "#0284C7");
+
+        ManageFooterBorder.Background = Brush(dark ? "#1EFFFFFF" : "#140F172A");
+        ManageFooterBorder.BorderBrush = Brush(dark ? "#2CFFFFFF" : "#220F172A");
+        ManageChkAutoStart.Foreground = Brush(dark ? "#E2E8F0" : "#1E293B");
+        BtnManageDataFolder.Foreground = Brush(dark ? "#E2E8F0" : "#1E293B");
+        BtnManageDataFolder.Background = Brush(dark ? "#22FFFFFF" : "#180F172A");
+        BtnManageExit.Foreground = Brush(dark ? "#FCA5A5" : "#DC2626");
+        BtnManageExit.Background = Brush(dark ? "#28EF4444" : "#20EF4444");
+
+        if (_isManageMode)
+            RefreshManageNotesList();
+    }
+
+    public void RefreshManageNotesList()
+    {
+        _suppressManageCheckEvent = true;
+        ManageChkAutoStart.IsChecked = _coordinator.Storage.Database.Settings.AutoStart;
+        _suppressManageCheckEvent = false;
+
+        var ver = typeof(NoteWindow).Assembly.GetName().Version;
+        ManageVersionText.Text = ver is not null ? $"v{ver.Major}.{ver.Minor}.{ver.Build}" : "v1.1.0";
+
+        string query = ManageSearchBox.Text?.Trim() ?? string.Empty;
+        var notes = _coordinator.Storage.Database.Notes
+            .Where(n => !n.IsDeleted)
+            .OrderByDescending(n => n.IsPinned)
+            .ThenByDescending(n => n.UpdatedAt)
+            .ToList();
+
+        if (!string.IsNullOrEmpty(query))
+        {
+            notes = notes.Where(n =>
+                n.Blocks.Any(b => b.Text.Contains(query, StringComparison.OrdinalIgnoreCase))).ToList();
+        }
+
+        ManageNotesListHost.Children.Clear();
+
+        if (notes.Count == 0)
+        {
+            ManageNotesListHost.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(query) ? "还没有便签，点右上角 + 新建一张吧" : $"没有找到包含「{query}」的便签",
+                FontFamily = UiFont,
+                FontSize = 12.5,
+                Foreground = Brush(_useLightText ? "#94A3B8" : "#64748B"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 40, 0, 0)
+            });
+            return;
+        }
+
+        foreach (var note in notes)
+        {
+            ManageNotesListHost.Children.Add(BuildManageNoteCard(note));
+        }
+    }
+
+    private Control BuildManageNoteCard(NoteDocument note)
+    {
+        bool dark = _useLightText;
+        bool isCurrent = note.Id == _note.Id;
+        var swatch = GlassStyleMetadata.GetSwatchColor(note.Style);
+
+        var cardBg = dark
+            ? (isCurrent ? "#2C38BDF8" : (note.IsOpen ? "#20FFFFFF" : "#12FFFFFF"))
+            : (isCurrent ? "#240A84FF" : (note.IsOpen ? "#180F172A" : "#0D0F172A"));
+        var cardBorder = dark
+            ? (isCurrent ? "#6638BDF8" : (note.IsOpen ? "#34FFFFFF" : "#1CFFFFFF"))
+            : (isCurrent ? "#550A84FF" : (note.IsOpen ? "#260F172A" : "#160F172A"));
+
+        var card = new Border
+        {
+            Background = Brush(cardBg),
+            BorderBrush = Brush(cardBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(15),
+            Padding = new Thickness(11, 9),
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = ColumnDefinitions.Parse("Auto,*,Auto")
+        };
+
+        var dot = new Ellipse
+        {
+            Width = 9.5,
+            Height = 9.5,
+            Fill = new SolidColorBrush(swatch),
+            Stroke = Brush(dark ? "#66FFFFFF" : "#440F172A"),
+            StrokeThickness = 0.8,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 5, 9, 0)
+        };
+        grid.Children.Add(dot);
+
+        var textStack = new StackPanel { Spacing = 2.5 };
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = note.DisplayTitle,
+            FontFamily = UiFont,
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Brush(dark ? "#F8FAFC" : "#0F172A"),
+            MaxWidth = 170,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+
+        if (isCurrent)
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = Brush(dark ? "#3638BDF8" : "#240284C7"),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(5, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = "当前",
+                    FontFamily = UiFont,
+                    FontSize = 9.5,
+                    Foreground = Brush(dark ? "#BAE6FD" : "#0369A1")
+                }
+            });
+        }
+        else if (note.IsPinned)
+        {
+            titleRow.Children.Add(new Border
+            {
+                Background = Brush(dark ? "#2E38BDF8" : "#1F0284C7"),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(5, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = "置顶",
+                    FontFamily = UiFont,
+                    FontSize = 9.5,
+                    Foreground = Brush(dark ? "#7DD3FC" : "#0369A1")
+                }
+            });
+        }
+
+        textStack.Children.Add(titleRow);
+        textStack.Children.Add(new TextBlock
+        {
+            Text = note.DisplaySnippet,
+            FontFamily = UiFont,
+            FontSize = 11.2,
+            Foreground = Brush(dark ? "#94A3B8" : "#475569"),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+
+        Grid.SetColumn(textStack, 1);
+        grid.Children.Add(textStack);
+
+        var rightStack = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 5,
+            Margin = new Thickness(6, 0, 0, 0)
+        };
+        rightStack.Children.Add(new TextBlock
+        {
+            Text = note.RelativeTimeLabel,
+            FontFamily = UiFont,
+            FontSize = 10.5,
+            Foreground = Brush(dark ? "#94A3B8" : "#64748B"),
+            HorizontalAlignment = HorizontalAlignment.Right
+        });
+
+        var delBtn = new Button
+        {
+            Content = "删除",
+            FontFamily = UiFont,
+            FontSize = 10.2,
+            Foreground = Brush(dark ? "#FCA5A5" : "#DC2626"),
+            Background = Brush(dark ? "#22EF4444" : "#1AEF4444"),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(7, 2),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+        delBtn.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            _coordinator.DeleteNote(note);
+        };
+        rightStack.Children.Add(delBtn);
+
+        Grid.SetColumn(rightStack, 2);
+        grid.Children.Add(rightStack);
+
+        card.Child = grid;
+        card.PointerPressed += (_, ev) =>
+        {
+            if (!ev.GetCurrentPoint(card).Properties.IsLeftButtonPressed) return;
+            if (isCurrent)
+            {
+                SetManageMode(false);
+            }
+            else
+            {
+                SetManageMode(false);
+                _coordinator.OpenNoteWindow(note, activate: true);
+            }
+        };
+
+        return card;
+    }
+
+    private void OnExitManageModeClick(object? sender, RoutedEventArgs e) => SetManageMode(false);
+
+    private void OnManageNewNoteClick(object? sender, RoutedEventArgs e)
+    {
+        SetManageMode(false);
+        _coordinator.CreateAndOpenNote(_note.Style, nearWindow: this);
+    }
+
+    private void OnManageSearchChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (_isManageMode)
+            RefreshManageNotesList();
+    }
+
+    private void OnManageAutoStartChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_suppressManageCheckEvent) return;
+        _coordinator.SetAutoStart(ManageChkAutoStart.IsChecked == true);
+    }
+
+    private void OnManageOpenFolderClick(object? sender, RoutedEventArgs e) =>
+        _coordinator.OpenDataFolder();
+
+    private void OnManageExitAppClick(object? sender, RoutedEventArgs e) =>
+        _coordinator.Shutdown();
 
     private void OnTogglePinClick(object? sender, RoutedEventArgs e)
     {
@@ -1628,10 +1985,18 @@ public partial class NoteWindow : Window
 
     private void OnGlobalPreviewKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && PalettePopover.IsVisible)
+        if (e.Key == Key.Escape)
         {
-            PalettePopover.IsVisible = false;
-            e.Handled = true;
+            if (PalettePopover.IsVisible)
+            {
+                PalettePopover.IsVisible = false;
+                e.Handled = true;
+            }
+            else if (_isManageMode)
+            {
+                SetManageMode(false);
+                e.Handled = true;
+            }
         }
     }
 

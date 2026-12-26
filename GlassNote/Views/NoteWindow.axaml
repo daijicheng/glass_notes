@@ -35,6 +35,14 @@
                                       Background="Transparent">
                 <Grid x:Name="NoteInnerGrid" Background="Transparent">
 
+                    <!-- ==================== MODE 1: NOTE EDITOR LAYER ==================== -->
+                    <Grid x:Name="EditorViewLayer" Background="Transparent" Opacity="1">
+                        <Grid.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+                            </Transitions>
+                        </Grid.Transitions>
+
                     <!-- Scrollable Smart Block Editor: smoothly breathes between 22 DIP top (silent idle) and 48 DIP top (hover chrome) -->
                     <ScrollViewer x:Name="ContentScroll"
                                   VerticalScrollBarVisibility="Auto"
@@ -91,7 +99,7 @@
                                     </Transitions>
                                 </Grid.Transitions>
 
-                                <!-- Left: New Note (+) & All Notes Drawer -->
+                                <!-- Left: New Note (+) & All Notes Management Switch -->
                                 <StackPanel x:Name="TopLeftButtons"
                                             HorizontalAlignment="Left"
                                             Orientation="Horizontal"
@@ -283,6 +291,167 @@
                             </Button>
                         </StackPanel>
                     </glass:LiquidGlassSurface>
+                    </Grid>
+
+                    <!-- ==================== MODE 2: INLINE MANAGEMENT LAYER ==================== -->
+                    <Border x:Name="ManageViewLayer"
+                            IsVisible="False"
+                            Opacity="0"
+                            CornerRadius="28"
+                            Background="#5C0E121A"
+                            Padding="16,14,16,14">
+                        <Border.Transitions>
+                            <Transitions>
+                                <DoubleTransition Property="Opacity" Duration="0:0:0.18"/>
+                            </Transitions>
+                        </Border.Transitions>
+
+                        <ThemeVariantScope x:Name="ManageThemeScope" RequestedThemeVariant="Dark">
+                        <Grid RowDefinitions="Auto,Auto,*,Auto">
+                            <!-- Manage Header Bar (draggable anywhere on empty area) -->
+                            <Border x:Name="ManageHeaderArea"
+                                    Background="Transparent"
+                                    Cursor="SizeAll"
+                                    PointerPressed="OnDragHeaderPointerPressed"
+                                    PointerMoved="OnDragHeaderPointerMoved"
+                                    PointerReleased="OnDragHeaderPointerReleased"
+                                    PointerCaptureLost="OnDragHeaderPointerCaptureLost"
+                                    Margin="0,0,0,10">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                        <Button x:Name="BtnManageBack"
+                                                Width="28" Height="28"
+                                                Padding="0"
+                                                CornerRadius="14"
+                                                Background="#1FFFFFFF"
+                                                Cursor="Hand"
+                                                ToolTip.Tip="返回当前便签 (Esc)"
+                                                Click="OnExitManageModeClick">
+                                            <Viewbox Width="13" Height="13">
+                                                <Path x:Name="IconManageBack" Width="24" Height="24"
+                                                      Data="M15 6l-6 6 6 6"
+                                                      Stroke="#E2E8F0" StrokeThickness="2.2"
+                                                      StrokeLineCap="Round" StrokeJoin="Round"/>
+                                            </Viewbox>
+                                        </Button>
+
+                                        <Ellipse Width="8.5" Height="8.5" Fill="#38BDF8" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="ManageTitleText"
+                                                   Text="GlassNote"
+                                                   FontFamily="Microsoft YaHei UI, Segoe UI"
+                                                   FontSize="15"
+                                                   FontWeight="Bold"
+                                                   Foreground="#F8FAFC"
+                                                   VerticalAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <TextBlock x:Name="ManageVersionText"
+                                               Grid.Column="1"
+                                               Text="v1.1.0"
+                                               FontFamily="Microsoft YaHei UI, Segoe UI"
+                                               FontSize="11"
+                                               Foreground="#94A3B8"
+                                               VerticalAlignment="Center"
+                                               Margin="7,2,6,0"/>
+
+                                    <Button x:Name="BtnManageNewNote"
+                                            Grid.Column="2"
+                                            Width="28" Height="28"
+                                            Padding="0"
+                                            CornerRadius="14"
+                                            Background="#CC0A84FF"
+                                            Cursor="Hand"
+                                            ToolTip.Tip="新建便签 (Alt+Shift+N)"
+                                            Click="OnManageNewNoteClick">
+                                        <Viewbox Width="13" Height="13">
+                                            <Path Width="24" Height="24"
+                                                  Data="M12 5v14M5 12h14"
+                                                  Stroke="White" StrokeThickness="2.2"
+                                                  StrokeLineCap="Round"/>
+                                        </Viewbox>
+                                    </Button>
+                                </Grid>
+                            </Border>
+
+                            <!-- Search Capsule -->
+                            <Border x:Name="ManageSearchBoxBorder"
+                                    Grid.Row="1"
+                                    Height="36"
+                                    CornerRadius="18"
+                                    Background="#1EFFFFFF"
+                                    BorderBrush="#2EFFFFFF"
+                                    BorderThickness="1"
+                                    Padding="12,0"
+                                    Margin="0,0,0,10">
+                                <Grid ColumnDefinitions="Auto,*">
+                                    <Viewbox Width="13.5" Height="13.5" Margin="0,0,8,0" VerticalAlignment="Center">
+                                        <Path x:Name="IconManageSearch" Width="24" Height="24"
+                                              Data="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm10 17-4.35-4.35"
+                                              Stroke="#94A3B8" StrokeThickness="2" StrokeLineCap="Round"/>
+                                    </Viewbox>
+                                    <TextBox x:Name="ManageSearchBox"
+                                             Grid.Column="1"
+                                             Classes="glassSearch"
+                                             PlaceholderText="搜索便签标题或正文…"
+                                             TextChanged="OnManageSearchChanged"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Notes List -->
+                            <ScrollViewer x:Name="ManageListScroll"
+                                          Grid.Row="2"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel x:Name="ManageNotesListHost" Spacing="7" Margin="0,0,3,0"/>
+                            </ScrollViewer>
+
+                            <!-- Bottom Quick Controls -->
+                            <Border x:Name="ManageFooterBorder"
+                                    Grid.Row="3"
+                                    Margin="0,10,0,0"
+                                    Padding="10,7"
+                                    CornerRadius="15"
+                                    Background="#16FFFFFF"
+                                    BorderBrush="#22FFFFFF"
+                                    BorderThickness="1">
+                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                    <CheckBox x:Name="ManageChkAutoStart"
+                                              Content="开机自动启动"
+                                              FontFamily="Microsoft YaHei UI, Segoe UI"
+                                              FontSize="11.5"
+                                              Foreground="#CBD5E1"
+                                              VerticalAlignment="Center"
+                                              IsCheckedChanged="OnManageAutoStartChanged"/>
+
+                                    <Button x:Name="BtnManageDataFolder"
+                                            Grid.Column="1"
+                                            Content="数据目录"
+                                            FontFamily="Microsoft YaHei UI, Segoe UI"
+                                            FontSize="11"
+                                            Foreground="#CBD5E1"
+                                            Background="#1AFFFFFF"
+                                            CornerRadius="9"
+                                            Padding="8,4"
+                                            Margin="4,0"
+                                            Cursor="Hand"
+                                            Click="OnManageOpenFolderClick"/>
+
+                                    <Button x:Name="BtnManageExit"
+                                            Grid.Column="2"
+                                            Content="退出"
+                                            FontFamily="Microsoft YaHei UI, Segoe UI"
+                                            FontSize="11"
+                                            Foreground="#FCA5A5"
+                                            Background="#24EF4444"
+                                            CornerRadius="9"
+                                            Padding="8,4"
+                                            Cursor="Hand"
+                                            Click="OnManageExitAppClick"/>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                        </ThemeVariantScope>
+                    </Border>
                 </Grid>
             </glass:LiquidGlassSurface>
 
