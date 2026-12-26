@@ -54,9 +54,11 @@ internal sealed class LiquidGlassBlurEngine : IDisposable
             return null;
         }
 
-        // Full-res Skia Gaussian for small sigmaPx (<= 2.8px, i.e., BlurRadius <= 8.4 at 1x or <= 4.2 at 2x),
-        // then smoothly calibrated 2..4 pass Dual-Kawase pyramid (never 1-pass, which lacks upsample smoothing).
-        if (sigmaPx <= 2.8f)
+        // Full-res separable Skia Gaussian for small sigmaPx (<= 2.8px) OR compact glass surfaces
+        // (<= 650k px and sigmaPx <= 16px — covers sticky notes & drawer cards at 100-150% DPI):
+        // guarantees 100% translation-invariant blur with ZERO 1/8-grid Dual-Kawase pixel swimming during drag!
+        long pixelCount = (long)sharpSnapshot.Width * sharpSnapshot.Height;
+        if (sigmaPx <= 2.8f || (pixelCount <= 650_000 && sigmaPx <= 16.0f))
             return BlurFullResGaussian(sharpSnapshot, sigmaPx, grContext);
 
         var down = LiquidGlassShaderRegistry.KawaseDown;

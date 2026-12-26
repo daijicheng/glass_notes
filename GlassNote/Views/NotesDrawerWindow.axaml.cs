@@ -22,13 +22,17 @@ public partial class NotesDrawerWindow : Window
     private readonly AppCoordinator _coordinator;
     private bool _suppressCheckEvent;
 
-    // VSync-locked direct drag state
+    // VSync-locked phase-aligned direct drag state
     private bool _isDragging;
     private bool _dragFrameScheduled;
+    private bool _dragRenderInFlight;
+    private long _dragRenderIssuedMs;
     private IntPtr _cachedHwnd;
     private Win32Interop.POINT _dragStartCursorPx;
     private PixelPoint _dragStartWinPos;
+    private PixelPoint _lastDragRequestedPos;
     private PixelPoint _lastDragAppliedPos;
+    private static readonly System.Diagnostics.Stopwatch DragClock = System.Diagnostics.Stopwatch.StartNew();
 
     private LiveGlassBackdropControl DrawerBackdrop = null!;
     private LiquidGlassSurface DrawerGlass = null!;
@@ -300,9 +304,12 @@ public partial class NotesDrawerWindow : Window
 
         e.Handled = true;
         _isDragging = true;
+        _dragRenderInFlight = false;
         _cachedHwnd = _cachedHwnd != IntPtr.Zero ? _cachedHwnd : (TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
         _dragStartWinPos = Position;
+        _lastDragRequestedPos = Position;
         _lastDragAppliedPos = Position;
+        DrawerBackdrop.OnBackdropRendered = OnDrawerBackdropRendered;
         DesktopBackdropService.Shared.SetInteractiveDrag(true);
         e.Pointer.Capture(sender as Control ?? this);
         ScheduleDragFrame();
@@ -340,21 +347,30 @@ public partial class NotesDrawerWindow : Window
         _dragFrameScheduled = false;
         if (!_isDragging) return;
 
+        if (_dragRenderInFlight)
+        {
+            if (DragClock.ElapsedMilliseconds - _dragRenderIssuedMs < 36)
+            {
+                ScheduleDragFrame();
+                return;
+            }
+            _dragRenderInFlight = false;
+            ApplyDraggedPosition(_lastDragRequestedPos);
+        }
+
         if (Win32Interop.GetCursorPos(out var cur))
         {
             int tx = _dragStartWinPos.X + (cur.X - _dragStartCursorPx.X);
             int ty = _dragStartWinPos.Y + (cur.Y - _dragStartCursorPx.Y);
             var target = new PixelPoint(tx, ty);
-            if (target != _lastDragAppliedPos)
+            if (target != _lastDragRequestedPos)
             {
-                _lastDragAppliedPos = target;
+                _lastDragRequestedPos = target;
                 double scale = RenderScaling > 0 ? RenderScaling : 1.0;
                 int padPx = (int)Math.Round(8.0 * scale);
                 DrawerBackdrop.OverrideScreenOrigin = new PixelPoint(tx + padPx, ty + padPx);
-                if (_cachedHwnd != IntPtr.Zero)
-                    Win32Interop.MoveWindowFast(_cachedHwnd, tx, ty);
-                else
-                    Position = target;
+                _dragRenderInFlight = true;
+                _dragRenderIssuedMs = DragClock.ElapsedMilliseconds;
                 InvalidateBackdrop();
             }
         }
@@ -362,17 +378,42 @@ public partial class NotesDrawerWindow : Window
         if (_isDragging) ScheduleDragFrame();
     }
 
+    private void OnDrawerBackdropRendered(PixelPoint _)
+    {
+        if (!_isDragging) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isDragging) return;
+            _dragRenderInFlight = false;
+            ApplyDraggedPosition(_lastDragRequestedPos);
+        }, DispatcherPriority.Send);
+    }
+
+    private void ApplyDraggedPosition(PixelPoint target)
+    {
+        if (target == _lastDragAppliedPos) return;
+        _lastDragAppliedPos = target;
+        if (_cachedHwnd != IntPtr.Zero)
+            Win32Interop.MoveWindowFast(_cachedHwnd, target.X, target.Y);
+        else
+            Position = target;
+    }
+
     private void EndDirectDrag(IPointer? pointer)
     {
         if (!_isDragging) return;
         _isDragging = false;
         _dragFrameScheduled = false;
+        _dragRenderInFlight = false;
         pointer?.Capture(null);
+        DrawerBackdrop.OnBackdropRendered = null;
         DrawerBackdrop.OverrideScreenOrigin = null;
         DesktopBackdropService.Shared.SetInteractiveDrag(false);
+        ApplyDraggedPosition(_lastDragRequestedPos);
         Position = _lastDragAppliedPos;
         UpdateTrackedBackdropBounds();
         InvalidateBackdrop();
+        DesktopBackdropService.Shared.RequestNoteRegionRefresh();
     }
 
     private void OnSearchTextChanged(object? sender, TextChangedEventArgs e) => RefreshNotes();

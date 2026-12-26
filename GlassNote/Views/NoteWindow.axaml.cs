@@ -145,13 +145,19 @@ public partial class NoteWindow : Window
     private double _resizeStartH;
     private bool _resizeFrameScheduled;
 
-    // Custom VSync-locked direct window drag state (eliminates Win32 modal BeginMoveDrag 30-50ms glass lag!)
+    // Custom VSync-locked phase-aligned direct window drag state:
+    // renders the new glass backdrop FIRST and commits Win32 SetWindowPos right as the GPU frame submits,
+    // eliminating the 1-2 frame race jitter between HWND motion and SwapChain Present!
     private bool _isDragging;
     private bool _dragFrameScheduled;
+    private bool _dragRenderInFlight;
+    private long _dragRenderIssuedMs;
     private IntPtr _cachedHwnd;
     private Win32Interop.POINT _dragStartCursorPx;
     private PixelPoint _dragStartWinPos;
+    private PixelPoint _lastDragRequestedPos;
     private PixelPoint _lastDragAppliedPos;
+    private static readonly System.Diagnostics.Stopwatch DragClock = System.Diagnostics.Stopwatch.StartNew();
     private DateTime _lastContrastEvalUtc = DateTime.MinValue;
 
     private static readonly FontFamily UiFont = new("Microsoft YaHei UI, Segoe UI");
@@ -754,10 +760,15 @@ public partial class NoteWindow : Window
 
         e.Handled = true;
         _isDragging = true;
+        _dragRenderInFlight = false;
         _cachedHwnd = _cachedHwnd != IntPtr.Zero ? _cachedHwnd : (TryGetPlatformHandle()?.Handle ?? IntPtr.Zero);
         _dragStartWinPos = Position;
+        _lastDragRequestedPos = Position;
         _lastDragAppliedPos = Position;
         _snapSaveTimer.Stop();
+
+        var activeBackdrop = _note.IsCollapsed ? CollapsedBackdrop : LiveBackdrop;
+        activeBackdrop.OnBackdropRendered = OnDragBackdropRendered;
 
         DesktopBackdropService.Shared.SetInteractiveDrag(true);
         e.Pointer.Capture(captureTarget ?? this);
@@ -796,15 +807,28 @@ public partial class NoteWindow : Window
         _dragFrameScheduled = false;
         if (!_isDragging) return;
 
+        // Backpressure guard: wait for the in-flight GPU frame to render before moving/issuing next frame
+        // (with a 36ms safety timeout so drag never stalls if a frame is occluded).
+        if (_dragRenderInFlight)
+        {
+            if (DragClock.ElapsedMilliseconds - _dragRenderIssuedMs < 36)
+            {
+                ScheduleDragFrame();
+                return;
+            }
+            _dragRenderInFlight = false;
+            ApplyDraggedWindowPosition(_lastDragRequestedPos);
+        }
+
         if (Win32Interop.GetCursorPos(out var cur))
         {
             int targetX = _dragStartWinPos.X + (cur.X - _dragStartCursorPx.X);
             int targetY = _dragStartWinPos.Y + (cur.Y - _dragStartCursorPx.Y);
             var targetPos = new PixelPoint(targetX, targetY);
 
-            if (targetPos != _lastDragAppliedPos)
+            if (targetPos != _lastDragRequestedPos)
             {
-                _lastDragAppliedPos = targetPos;
+                _lastDragRequestedPos = targetPos;
                 double scale = RenderScaling > 0 ? RenderScaling : 1.0;
                 int padPx = (int)Math.Round(OuterMargin * scale);
                 var origin = new PixelPoint(targetX + padPx, targetY + padPx);
@@ -814,12 +838,10 @@ public partial class NoteWindow : Window
                 else
                     LiveBackdrop.OverrideScreenOrigin = origin;
 
-                // Move HWND & invalidate glass atomically on the exact same VSync frame!
-                if (_cachedHwnd != IntPtr.Zero)
-                    Win32Interop.MoveWindowFast(_cachedHwnd, targetX, targetY);
-                else
-                    Position = targetPos;
-
+                // Issue the GPU glass render FIRST; OnDragBackdropRendered commits MoveWindowFast right as
+                // this frame submits to DWM so window motion & backdrop texture lock into the same VSync!
+                _dragRenderInFlight = true;
+                _dragRenderIssuedMs = DragClock.ElapsedMilliseconds;
                 InvalidateGlassVisuals();
             }
         }
@@ -829,16 +851,42 @@ public partial class NoteWindow : Window
             ScheduleDragFrame();
     }
 
+    private void OnDragBackdropRendered(PixelPoint renderedOrigin)
+    {
+        if (!_isDragging) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isDragging) return;
+            _dragRenderInFlight = false;
+            ApplyDraggedWindowPosition(_lastDragRequestedPos);
+        }, DispatcherPriority.Send);
+    }
+
+    private void ApplyDraggedWindowPosition(PixelPoint targetPos)
+    {
+        if (targetPos == _lastDragAppliedPos) return;
+        _lastDragAppliedPos = targetPos;
+        if (_cachedHwnd != IntPtr.Zero)
+            Win32Interop.MoveWindowFast(_cachedHwnd, targetPos.X, targetPos.Y);
+        else
+            Position = targetPos;
+    }
+
     private void EndDirectDrag(IPointer? pointer)
     {
         if (!_isDragging) return;
         _isDragging = false;
         _dragFrameScheduled = false;
+        _dragRenderInFlight = false;
         pointer?.Capture(null);
 
+        LiveBackdrop.OnBackdropRendered = null;
+        CollapsedBackdrop.OnBackdropRendered = null;
         LiveBackdrop.OverrideScreenOrigin = null;
         CollapsedBackdrop.OverrideScreenOrigin = null;
         DesktopBackdropService.Shared.SetInteractiveDrag(false);
+
+        ApplyDraggedWindowPosition(_lastDragRequestedPos);
 
         _isApplyingGeometry = true;
         try { Position = _lastDragAppliedPos; }
@@ -849,6 +897,7 @@ public partial class NoteWindow : Window
         SyncWindowGeometryToModel();
         _coordinator.Storage.ScheduleSave(notifyUi: false);
         InvalidateGlassVisuals();
+        DesktopBackdropService.Shared.RequestNoteRegionRefresh();
         EvaluateAdaptiveContrast(force: false);
     }
 

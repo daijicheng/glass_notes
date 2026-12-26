@@ -51,6 +51,12 @@ public sealed class LiveGlassBackdropControl : Control
     /// </summary>
     public PixelPoint? OverrideScreenOrigin { get; set; }
 
+    /// <summary>
+    /// Optional callback fired from the compositor thread right after the backdrop slice for this frame
+    /// has been drawn into the GPU surface, allowing phase-locked window movement with zero race jitter.
+    /// </summary>
+    public Action<PixelPoint>? OnBackdropRendered { get; set; }
+
     public LiveGlassBackdropControl()
     {
         IsHitTestVisible = false;
@@ -95,7 +101,8 @@ public sealed class LiveGlassBackdropControl : Control
                 new Rect(0, 0, w, h),
                 screenTopLeft,
                 physW,
-                physH));
+                physH,
+                OnBackdropRendered));
         }
     }
 
@@ -116,13 +123,20 @@ public sealed class LiveGlassBackdropControl : Control
         private readonly PixelPoint _screenTopLeft;
         private readonly double _physW;
         private readonly double _physH;
+        private readonly Action<PixelPoint>? _onRendered;
 
-        public DirectBackdropDrawOperation(Rect bounds, PixelPoint screenTopLeft, double physW, double physH)
+        public DirectBackdropDrawOperation(
+            Rect bounds,
+            PixelPoint screenTopLeft,
+            double physW,
+            double physH,
+            Action<PixelPoint>? onRendered)
         {
             _bounds = bounds;
             _screenTopLeft = screenTopLeft;
             _physW = physW;
             _physH = physH;
+            _onRendered = onRendered;
         }
 
         public Rect Bounds => _bounds;
@@ -146,6 +160,8 @@ public sealed class LiveGlassBackdropControl : Control
                 _physW,
                 _physH,
                 SKRect.Create((float)_bounds.X, (float)_bounds.Y, (float)_bounds.Width, (float)_bounds.Height));
+
+            _onRendered?.Invoke(_screenTopLeft);
         }
     }
 }
