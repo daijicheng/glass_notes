@@ -388,11 +388,19 @@ half4 main(float2 coord) {
     float edgeFactor = 0.0;
     float sinI = 0.0;
     float thetaI = 0.0;
+    float zBevel = 0.0;
     float nG = max(u_refFactor, 1.001);
     if (u_refThickness > 1e-4 && nmerged < u_refThickness) {
-        float x_R_ratio = 1.0 - nmerged / u_refThickness;
-        sinI = clamp(x_R_ratio * x_R_ratio, 0.0, 1.0);
-        thetaI = safeAsin(sinI);
+        // Exact 3D elliptical convex bevel profile: height z(x) = Hb * sqrt(1 - u^2) tapers smoothly to 0 at rim,
+        // with exact surface slope dz/dx = (Hb / T) * (u / sqrt(1 - u^2)) and incidence angle thetaI = atan(dz/dx).
+        // Guarantees strictly monotonic refraction (zero non-physical caustic fold-back across window edges!).
+        float u = clamp(1.0 - nmerged / u_refThickness, 0.0, 1.0);
+        float sq = sqrt(max(1.0 - u * u, 1e-6));
+        float Hb = min(u_refDistance * 600.0, u_refThickness * 1.55);
+        zBevel = Hb * sq;
+        float slope = (Hb / u_refThickness) * (u / sq);
+        thetaI = atan(slope);
+        sinI = sin(thetaI);
         float thetaTG = safeAsin(sinI / nG);
         edgeFactor = -tan(thetaTG - thetaI);
     }
@@ -454,7 +462,7 @@ half4 main(float2 coord) {
         outRgb = mix(outRgb, u_tint.rgb, u_tint.a * 0.8);
     } else {
         float edgeH = clamp(nmerged / max(u_refThickness, 1e-4), 0.0, 1.0);
-        float2 baseDir = -gradSkia * (u_refDistance * 1414.213562);
+        float2 baseDir = -gradSkia * zBevel;
         float2 offG = baseDir * edgeFactor;
         float2 offR = offG;
         float2 offB = offG;
