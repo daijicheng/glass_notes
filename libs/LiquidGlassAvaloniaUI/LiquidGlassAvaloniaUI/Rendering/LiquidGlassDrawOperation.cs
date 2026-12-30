@@ -72,6 +72,12 @@ internal sealed class LiquidGlassDrawOperation : ICustomDrawOperation
         if (surface is null)
             return;
 
+        DrawSurface(surface, canvas, grContext, effect, isSingle, t0);
+    }
+
+    internal void DrawSurface(SKSurface surface, SKCanvas canvas, GRContext? grContext,
+        SKRuntimeEffect effect, bool isSingle, long t0)
+    {
         // Margin needed for peak Snell refraction pull + chromatic dispersion + blur kernel.
         float peakRefDip = _params.RefractionDistance * 1414.213562f * (1.0f + 0.02f * _params.Dispersion);
         float marginDip = MathF.Max(peakRefDip + _params.BlurRadius * 1.5f + 8.0f, 16.0f);

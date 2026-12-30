@@ -130,10 +130,38 @@ public sealed class DesktopBackdropService : IDisposable
     /// <summary>Raised on the UI thread with the physical virtual-screen dirty rect when pixels change.</summary>
     public event Action<PixelRect>? FrameUpdated;
 
-    private DesktopBackdropService()
+    // A fixed native viewer does not sample the desktop outside its viewport.
+    // Interactive windows retain full coverage for arbitrary drag destinations.
+    private readonly PixelRect? _viewport;
+    internal enum ViewportMode { Hybrid, Watch, Direct }
+    private ViewportMode _mode;
+    private long _lastContentMs;
+
+    internal static DesktopBackdropService CreateFixedViewport(PixelRect bounds, ViewportMode mode)
     {
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(bounds));
+        var service = new DesktopBackdropService(bounds) { _mode = mode };
+        service.CaptureInitialDxgiOrGdiFrame(notifyUi: false);
+        return service;
+    }
+
+    private Win32Interop.RECT CaptureBounds()
+    {
+        var screen = Win32Interop.GetVirtualScreenRect();
+        if (_viewport is not { } area) return screen;
+        screen.Left = area.X;
+        screen.Top = area.Y;
+        screen.Right = area.Right;
+        screen.Bottom = area.Bottom;
+        return screen;
+    }
+
+    private DesktopBackdropService(PixelRect? viewport = null)
+    {
+        _viewport = viewport;
         // Tray-only startup must not allocate a desktop-sized pixel buffer.
-        var rect = Win32Interop.GetVirtualScreenRect();
+        var rect = CaptureBounds();
         _vLeft = rect.Left; _vTop = rect.Top;
         _vWidth = rect.Width; _vHeight = rect.Height;
     }
@@ -325,7 +353,7 @@ public sealed class DesktopBackdropService : IDisposable
         if (_captureThread is not null && _captureThread.IsAlive)
             return;
 
-        if (_hasWindows.IsSet && !_hasInitialFrame && _prewarmDone.IsSet)
+        if (_viewport == null && _hasWindows.IsSet && !_hasInitialFrame && _prewarmDone.IsSet)
             PrewarmInitialFrameAsync();
 
         _cts = new CancellationTokenSource();
@@ -627,7 +655,7 @@ public sealed class DesktopBackdropService : IDisposable
 
     private void RefreshVirtualBounds()
     {
-        var rect = Win32Interop.GetVirtualScreenRect();
+        var rect = CaptureBounds();
         int w = Math.Max(1, rect.Width);
         int h = Math.Max(1, rect.Height);
         lock (_frameLock)
@@ -777,6 +805,7 @@ public sealed class DesktopBackdropService : IDisposable
                 }
             }
 
+            if (notifyUi && _mode == ViewportMode.Watch) _lastContentMs = Environment.TickCount64;
             Interlocked.Increment(ref _frameVersion);
             _hasInitialFrame = true;
         }
@@ -899,6 +928,58 @@ public sealed class DesktopBackdropService : IDisposable
         NoteLayers.Shared.Update(Array.Empty<NoteLayers.Layer>());
     }
 
+    // A fixed viewport entirely inside a single opaque window needs neither
+    // a wallpaper reconstruction nor a second copy of the entire GPU texture.
+    // If geometry changes we cannot re-crop an old frame; use general capture.
+    private void CaptureFixedSource(DxgiDesktopCapturer dxgi, PixelRect view, CancellationToken token)
+    {
+        // WGC requests FP16 even when desktop duplication negotiates BGRA8.
+        if (!_hasInitialFrame ||
+            !dxgi.TryGetPrimaryHdrPipeline(out var device, out var context, out var linear, out var srgb, out var lut))
+            return;
+
+        using var source = new WgcWindowCapturer { FixedCrop = true, SessionLimit = 1 };
+        if (!source.AttachToDevice(device, context)) return;
+        var entries = SnapshotTrackedEntries();
+        if (entries.Count != 1 || entries[0].Bounds != view) return;
+        var note = entries[0].Hwnd;
+        var regions = new[] { view };
+        var interior = new PixelRect(view.X - 12, view.Y - 12, view.Width + 24, view.Height + 24);
+        _noteCompositeScratch = new byte[checked(view.Width * view.Height * 4)];
+        (IntPtr Hwnd, PixelRect Bounds)? previous = null;
+        bool retired = false;
+        long started = Environment.TickCount64;
+        while (_hasWindows.IsSet && !token.IsCancellationRequested)
+        {
+            if (previous != null)
+            {
+                // The first WGC frame can arrive after DXGI reports a change.
+                // Drain the session even on timeout so the last frame is not lost.
+                dxgi.PollViewport(view, 50, out var lost);
+                if (lost) return;
+                if (!retired && Environment.TickCount64 - started > 1500)
+                {
+                    dxgi.ReleaseIdleReadbacks(1500);
+                    retired = true;
+                }
+            }
+            Interlocked.Exchange(ref _forceNoteRegionRefreshFlag, 0);
+            var below = Win32Interop.CollectBelowIntersectingWindows(note, view);
+            if (below.Count == 0) return;
+            var (hwnd, bounds) = below[^1];
+            if (!bounds.Contains(interior) || (previous != null && previous.Value != (hwnd, bounds))) return;
+            source.BeginBatch(regions);
+            if (!source.CompositeWindowSubRect(hwnd, bounds, view, _noteCompositeScratch,
+                    view.X, view.Y, view.Width, view.Height, null, linear, srgb, lut, out bool fresh)
+                || !source.IsSessionInteriorOpaque(hwnd)) return;
+            previous = (hwnd, bounds);
+            ActiveBackendName = "Fixed WGC";
+            if (fresh && CommitScratchToBacking(note, view, _backingPixels, view.Width, view.Height,
+                    0, 0, view.Height, view.Width * 4, view.Width * 4))
+                MarkDirtyAndNotify(new PixelRect(0, 0, view.Width, view.Height), false, true);
+        }
+    }
+
     private void CaptureWhileVisible(CancellationToken token)
     {
 
@@ -921,6 +1002,25 @@ public sealed class DesktopBackdropService : IDisposable
             try { dxgiOk = dxgi.Initialize(); } catch { dxgiOk = false; }
         }
 
+        if (_mode == ViewportMode.Direct && dxgiOk && dxgi != null && _viewport is { } fixedArea)
+        {
+            try
+            {
+                CaptureFixedSource(dxgi, fixedArea, token);
+            }
+            finally
+            {
+                dxgi.Dispose();
+            }
+            if (!_hasWindows.IsSet || token.IsCancellationRequested) return;
+            // A source moved, became transparent, or the device was lost.
+            // Rejoin the general path with the last valid frame still on screen.
+            _mode = ViewportMode.Hybrid;
+            _initialFrameIsDxgiHdr = false;
+            RequestNoteRegionRefresh();
+            return;
+        }
+
         Win32Interop.ReusableGdiCapturer? gdiFallback = null;
 
         bool magOk = false;
@@ -937,6 +1037,7 @@ public sealed class DesktopBackdropService : IDisposable
             : (magOk ? "DWM 折射" : "兼容捕获");
 
         bool hasInitialDxgiSync = _initialFrameIsDxgiHdr && dxgiOk;
+        _lastContentMs = Environment.TickCount64;
         long nextStackCheck = 0;
         long nextSessionCleanup = 0;
         int dxgiRetryCooldown = 0;
@@ -956,7 +1057,7 @@ public sealed class DesktopBackdropService : IDisposable
                 }
 
                 // Detect monitor / resolution / DPI topology changes
-                var curRect = Win32Interop.GetVirtualScreenRect();
+                var curRect = CaptureBounds();
                 bool topologyChanged;
                 lock (_frameLock)
                 {
@@ -1000,9 +1101,14 @@ public sealed class DesktopBackdropService : IDisposable
 
                 bool updated = false;
                 bool multi = MultipleNotes;
+                wgc.SessionLimit = multi ? 8 : 4;
                 // Desktop activity elsewhere must not keep obsolete capture sessions alive.
                 if (sw.ElapsedMilliseconds >= nextSessionCleanup)
                 {
+                    if (_mode == ViewportMode.Watch && _viewport is { } view && magOk && dxgiOk && dxgi != null &&
+                        Environment.TickCount64 - _lastContentMs >= 8000 &&
+                        WaitForViewportChange(mag, wgc, dxgi, view, token))
+                        return;
                     wgc.PruneIdleSessions(4000);
                     dxgi?.ReleaseIdleReadbacks(15000);
                     lock (_gpuLock)
@@ -1027,6 +1133,7 @@ public sealed class DesktopBackdropService : IDisposable
                 // live from their own Mag/WGC regions, without capturing the proxy.
                 if (multi && magOk && (IsInteractiveDragActive || !dxgiOk || dxgi is null))
                 {
+                    wgc.BeginBatch(SnapshotCanonicalWindowRects());
                     foreach (var (hwnd, bounds) in SnapshotTrackedEntries())
                     {
                         if (hwnd == Volatile.Read(ref _dragOwner)) continue;
@@ -1138,6 +1245,7 @@ public sealed class DesktopBackdropService : IDisposable
                         }
                         else if (hasDirty && !IsInteractiveDragActive)
                         {
+                            wgc.BeginBatch(excludeRects);
                             var entries = SnapshotTrackedEntries();
                             bool anyNoteHit = false;
                             PixelRect changedArea = default;
@@ -1275,6 +1383,35 @@ public sealed class DesktopBackdropService : IDisposable
         }
     }
 
+    // The 8-bit watcher only signals changes. Its pixels never reach the HDR image.
+    // Restart the active capture loop on a change or a failed probe.
+    private bool WaitForViewportChange(MagDesktopCapturer mag, WgcWindowCapturer wgc,
+        DxgiDesktopCapturer dxgi, PixelRect view, CancellationToken token)
+    {
+        var entries = SnapshotTrackedEntries();
+        if (entries.Count != 1 || entries[0].Bounds != view) return false;
+        var hwnd = entries[0].Hwnd;
+        if (!mag.UpdateExcludedWindows(BuildEffectiveExcludeList())) return false;
+        var scratch = new byte[checked(view.Width * view.Height * 4)];
+        bool Probe(bool prime, out bool changed) => mag.CaptureWindowRegion(hwnd,
+            view.X, view.Y, view.Width, view.Height, scratch, view.X, view.Y, view.Width, view.Height,
+            forceWrite: false, out changed, baselineOnly: prime);
+        if (!Probe(true, out _)) return false;
+
+        wgc.ReleaseDeviceResources();
+        dxgi.Dispose();
+        ActiveBackendName = "ViewportWatch";
+        while (_hasWindows.IsSet && !token.WaitHandle.WaitOne(40))
+        {
+            if (IsInteractiveDragActive || Volatile.Read(ref _forceNoteRegionRefreshFlag) != 0 ||
+                Volatile.Read(ref _forceFullScreenFlag) != 0 || !Probe(false, out bool changed) || changed)
+                break;
+        }
+        _initialFrameIsDxgiHdr = false;
+        Interlocked.Exchange(ref _forceNoteRegionRefreshFlag, 1);
+        return true;
+    }
+
     private void RunForceNoteRegionRefresh(
         DxgiDesktopCapturer dxgi,
         MagDesktopCapturer mag,
@@ -1289,6 +1426,7 @@ public sealed class DesktopBackdropService : IDisposable
         var entries = SnapshotTrackedEntries();
         if (entries.Count == 0) return;
 
+        wgc.BeginBatch(SnapshotCanonicalWindowRects());
         if (entries.Count == 1) mag.UpdateExcludedWindows(BuildEffectiveExcludeList());
         foreach (var (hwnd, bounds) in entries)
         {
@@ -1680,7 +1818,7 @@ public sealed class DesktopBackdropService : IDisposable
         _isDisposed = true;
         StopCaptureThread();
         lock (_frameLock) ClearNoteFrames();
-        NoteLayers.Shared.Dispose();
+        if (_viewport == null) NoteLayers.Shared.Dispose();
 
         lock (_prewarmLock)
         {

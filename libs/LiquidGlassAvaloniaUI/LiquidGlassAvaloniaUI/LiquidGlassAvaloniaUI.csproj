@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LiquidGlassAvaloniaUI.Tests" />
+    <InternalsVisibleTo Include="GlassNote.Perf" />
   </ItemGroup>
 
   <ItemGroup>

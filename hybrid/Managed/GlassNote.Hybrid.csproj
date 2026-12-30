@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <ApplicationIcon>app_icon.ico</ApplicationIcon>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <IlcOptimizationPreference>Size</IlcOptimizationPreference>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <DirectPInvoke Include="GlassEngine" />
+    <NativeLibrary Include="$(MSBuildThisFileDirectory)..\Engine\bin\GlassEngine.lib" />
+    <LinkerArg Include="user32.lib;gdi32.lib;ole32.lib;oleaut32.lib;imm32.lib;uuid.lib;windowsapp.lib;d3d11.lib;dxgi.lib;d2d1.lib;dcomp.lib;dwmapi.lib;dwrite.lib;comdlg32.lib;shell32.lib;windowscodecs.lib"/>
+  </ItemGroup>
+</Project>

@@ -36,8 +36,33 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
     private const uint D3D11_CPU_ACCESS_READ = 0x20000;
     private const uint D3D11_MAP_READ = 1;
     private const uint DXGI_FORMAT_R16G16B16A16_FLOAT = 10;
-    private const int MaxCachedSessions = 4;
+    internal int SessionLimit { get; set; } = 4;
+    internal bool FixedCrop { get; init; }
     private const int FramePoolBufferCount = 2;
+    private PixelRect[] _noteRegions = Array.Empty<PixelRect>();
+    private long _batch;
+
+    internal void BeginBatch(PixelRect[] noteRegions)
+    {
+        _noteRegions = noteRegions;
+        _batch++;
+    }
+
+    // Adjacent notes often sample the same source. Fit their union into the
+    // former single-note (+128 on each side) budget, never a full desktop union.
+    private PixelRect GetReadRegion(PixelRect request, PixelRect window)
+    {
+        var region = request;
+        long limit = (long)(request.Width + 256) * (request.Height + 256);
+        foreach (var note in _noteRegions)
+        {
+            if (!note.Intersects(region)) continue;
+            var merged = region.Union(note.Intersect(window));
+            if ((long)(merged.Width + 32) * (merged.Height + 32) <= limit)
+                region = merged;
+        }
+        return region;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SizeInt32 { public int Width; public int Height; }
@@ -87,6 +112,7 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         public int PoolWidth;
         public int PoolHeight;
         public long LastUsedMs;
+        public long LastBatch = -1;
 
         public void ReleaseCachedTexture()
         {
@@ -126,6 +152,7 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
     private IntPtr _stagingTex;
     private uint _stagingW;
     private uint _stagingH;
+    private long _lastReadbackMs;
     private bool _roInitialized;
     private bool _disposed;
 
@@ -194,16 +221,11 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         return true;
     }
 
-    private long _lastReadbackMs;
-
     public void PruneIdleSessions(long maxIdleMs = 4000)
     {
         long now = _clock.ElapsedMilliseconds;
         if (_stagingTex != IntPtr.Zero && now - _lastReadbackMs >= 15000)
-        {
-            SafeRelease(ref _stagingTex);
-            _stagingW = _stagingH = 0;
-        }
+            ReleaseReadback();
         if (_sessions.Count == 0) return;
         List<IntPtr>? dead = null;
         foreach (var kv in _sessions)
@@ -294,7 +316,10 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         // Convert directly into ws.SrgbCache and IMMEDIATELY close newestFrame so 100% of pool buffers remain free
         // and subsequent drag frames (hadNewFrame == false) blit from RAM in ~0.04ms with ZERO D3D11 stalls!
         IntPtr newestFrame = IntPtr.Zero;
-        int maxWaitAttempts = (newlyCreated || !ws.SrgbValid) ? 16 : 1;
+        // Reuse a source frame within this capture pass. A later pass always polls again.
+        int maxWaitAttempts = (newlyCreated || !ws.SrgbValid) ? 16 :
+            (_batch != 0 && ws.LastBatch == _batch ? 0 : 1);
+        ws.LastBatch = _batch;
         for (int attempt = 0; attempt < maxWaitAttempts; attempt++)
         {
             while (true)
@@ -313,6 +338,8 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         if (srcX < 0) { ix0 -= srcX; cw += srcX; srcX = 0; }
         if (srcY < 0) { iy0 -= srcY; ch += srcY; srcY = 0; }
 
+        var read = GetReadRegion(new PixelRect(ix0, iy0, cw, ch), extBounds);
+        int readX = read.X - extBounds.X, readY = read.Y - extBounds.Y;
         if (newestFrame != IntPtr.Zero)
         {
             IntPtr surf = IntPtr.Zero;
@@ -327,14 +354,13 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
                         bool isLarge = (long)srcDesc.Width * srcDesc.Height > 1_100_000;
                         if (isLarge)
                         {
-                            // Keep owned GPU copy ONLY for large (>1.1M px) windows so we only CPU-convert
-                            // the small note intersection crop (+128px drag margin) instead of 3.5M pixels!
-                            if (EnsureLargeGpuTexture(ws, srcDesc.Width, srcDesc.Height))
+                            // Retain the source for subsequent crops without holding a WGC frame.
+                            if (!FixedCrop && EnsureLargeGpuTexture(ws, srcDesc.Width, srcDesc.Height))
                             {
                                 ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, void>)GetVtbl(_d3dContext, 47))(
                                     _d3dContext, ws.LargeGpuTex, gpuTex);
                             }
-                            if (UpdateSrgbCropFromGpu(ws, gpuTex, srcDesc.Width, srcDesc.Height, srcX, srcY, cw, ch, 128, normLinearLut, srgbFastLut, linearToSrgb4096Lut))
+                            if (UpdateSrgbCropFromGpu(ws, gpuTex, srcDesc.Width, srcDesc.Height, readX, readY, read.Width, read.Height, 16, normLinearLut, srgbFastLut, linearToSrgb4096Lut))
                                 hadNewFrame = true;
                         }
                         else
@@ -364,15 +390,19 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         bool coversRequest = ws.SrgbValid
             && srcX >= ws.SrgbOffX
             && srcY >= ws.SrgbOffY
-            && (srcX + Math.Min(cw, ws.SrgbW)) <= (ws.SrgbOffX + ws.SrgbW)
-            && (srcY + Math.Min(ch, ws.SrgbH)) <= (ws.SrgbOffY + ws.SrgbH);
+            && Math.Min(srcX + cw, ws.PoolWidth) <= (ws.SrgbOffX + ws.SrgbW)
+            && Math.Min(srcY + ch, ws.PoolHeight) <= (ws.SrgbOffY + ws.SrgbH);
 
         if ((!ws.SrgbValid || (!ws.SrgbIsFullWindow && !coversRequest)) && ws.LargeGpuTex != IntPtr.Zero)
         {
-            UpdateSrgbCropFromGpu(ws, ws.LargeGpuTex, ws.LargeGpuW, ws.LargeGpuH, srcX, srcY, cw, ch, 128, normLinearLut, srgbFastLut, linearToSrgb4096Lut);
+            // Retain more movement margin for a static source moving under a single note.
+            int pad = _noteRegions.Length > 1 ? 16 : 128;
+            if (!UpdateSrgbCropFromGpu(ws, ws.LargeGpuTex, ws.LargeGpuW, ws.LargeGpuH,
+                readX, readY, read.Width, read.Height, pad, normLinearLut, srgbFastLut, linearToSrgb4096Lut))
+                return false;
         }
 
-        if (!ws.SrgbValid)
+        if (!ws.SrgbValid || (FixedCrop && !coversRequest))
             return false;
 
         int winW = ws.LargeGpuW > 0 ? (int)ws.LargeGpuW : ws.SrgbW;
@@ -607,7 +637,7 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
             return existing;
 
         // Evict oldest session if at cache limit
-        if (_sessions.Count >= MaxCachedSessions)
+        while (_sessions.Count >= SessionLimit)
         {
             IntPtr oldestKey = IntPtr.Zero;
             long oldestMs = long.MaxValue;
@@ -619,7 +649,8 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
                     oldestKey = kv.Key;
                 }
             }
-            if (oldestKey != IntPtr.Zero) RemoveSession(oldestKey);
+            if (oldestKey == IntPtr.Zero) break;
+            RemoveSession(oldestKey);
         }
 
         Guid itemIid = IID_IGraphicsCaptureItem;
@@ -789,13 +820,17 @@ internal sealed unsafe class WgcWindowCapturer : IDisposable
         SafeRelease(ref ptr);
     }
 
+    private void ReleaseReadback()
+    {
+        SafeRelease(ref _stagingTex);
+        _stagingW = _stagingH = 0;
+    }
+
     public void ReleaseDeviceResources()
     {
         foreach (var s in _sessions.Values) s.Dispose();
         _sessions.Clear();
-        SafeRelease(ref _stagingTex);
-        _stagingW = 0;
-        _stagingH = 0;
+        ReleaseReadback();
         SafeRelease(ref _winrtDevice);
         _d3dDevice = IntPtr.Zero;
         _d3dContext = IntPtr.Zero;

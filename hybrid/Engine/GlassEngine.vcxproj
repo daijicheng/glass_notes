@@ -1,0 +1,48 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{F922C85F-707D-4CFA-868D-0F01B12BD3A1}</ProjectGuid>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props"/>
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props"/>
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)bin\</OutDir>
+    <IntDir>$(ProjectDir)obj\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
+      <Optimization>MaxSpeed</Optimization>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="Engine.cpp"/>
+    <ClInclude Include="Editor.h"/>
+    <ClInclude Include="Chrome.h"/>
+    <ClInclude Include="Images.h"/>
+    <ClInclude Include="HostActions.inl"/>
+    <ClInclude Include="Shell.h"/>
+    <ClInclude Include="Renderer.h"/>
+    <ClInclude Include="Capture.h"/>
+    <ClInclude Include="DesktopJob.h"/>
+    <ClInclude Include="Drag.h"/>
+    <None Include="Glass.hlsl"/>
+    <None Include="Shaders.ps1"/>
+  </ItemGroup>
+  <Target Name="BuildShaders" BeforeTargets="ClCompile" Inputs="Shaders.ps1;Glass.hlsl;..\..\libs\LiquidGlassAvaloniaUI\LiquidGlassAvaloniaUI\Assets\Shaders\LiquidGlassSingle.sksl" Outputs="$(IntDir)code_glass.h">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Shaders.ps1&quot; &quot;$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\x64\fxc.exe&quot; &quot;$(IntDir).&quot;"/>
+  </Target>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets"/>
+</Project>

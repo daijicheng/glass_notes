@@ -1,0 +1,34 @@
+PASS pin=True
+PASS drag samples=77 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=39 blue=38
+PASS animated page through moving glass
+PASS handoff x=608 width=534
+PASS released top=note rgb=FF0B0BFF
+PASS released samples=36 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS pin=False
+PASS exposed top=note rgb=FF0BFF0B
+PASS behind top=note rgb=FF0B0BFF
+PASS occluded top=peer rgb=FFFF0000
+PASS visible top=note rgb=FF0BFF0B
+PASS pin=True
+PASS pinned top=note rgb=FF0B0BFF
+PASS external edge leg=0 x=412
+PASS external edge leg=1 x=190
+PASS external edge leg=2 x=457
+PASS external edge leg=3 x=278
+PASS motion samples=84 p90=2 max=2 stoppedMax=2
+PASS stop speed=1100 burst=0 settledMs=9 lastBadMs=-1
+PASS stop speed=1100 burst=1 settledMs=14 lastBadMs=-1
+PASS stop speed=1100 burst=2 settledMs=31 lastBadMs=-1
+PASS fast speed=1100 samples=161 p90=18 max=36 worstStopMs=31
+PASS stop speed=2100 burst=0 settledMs=19 lastBadMs=3
+PASS stop speed=2100 burst=1 settledMs=15 lastBadMs=-1
+PASS stop speed=2100 burst=2 settledMs=13 lastBadMs=-1
+PASS fast speed=2100 samples=86 p90=34 max=36 worstStopMs=19
+PASS moved clear top=note rgb=FF0BFF0B
+PASS returned top=note rgb=FF0B0BFF
+PASS minimized top=note rgb=FF0BFF0B
+PASS restored top=note rgb=FF0B0BFF
+PASS pin=False
+PASS unpin samples=22 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS pin=True
+PASS closed top=note rgb=FF0BFF0B

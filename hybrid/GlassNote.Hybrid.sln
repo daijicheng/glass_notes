@@ -1,0 +1,22 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "GlassEngine", "Engine\GlassEngine.vcxproj", "{F922C85F-707D-4CFA-868D-0F01B12BD3A1}"
+EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "GlassNote.Hybrid", "Managed\GlassNote.Hybrid.csproj", "{14525FD2-C177-4AAA-BA86-E6E3B92499A3}"
+    ProjectSection(ProjectDependencies) = postProject
+        {F922C85F-707D-4CFA-868D-0F01B12BD3A1} = {F922C85F-707D-4CFA-868D-0F01B12BD3A1}
+    EndProjectSection
+EndProject
+Global
+    GlobalSection(SolutionConfigurationPlatforms) = preSolution
+        Release|x64 = Release|x64
+    EndGlobalSection
+    GlobalSection(ProjectConfigurationPlatforms) = postSolution
+        {F922C85F-707D-4CFA-868D-0F01B12BD3A1}.Release|x64.ActiveCfg = Release|x64
+        {F922C85F-707D-4CFA-868D-0F01B12BD3A1}.Release|x64.Build.0 = Release|x64
+        {14525FD2-C177-4AAA-BA86-E6E3B92499A3}.Release|x64.ActiveCfg = Release|Any CPU
+        {14525FD2-C177-4AAA-BA86-E6E3B92499A3}.Release|x64.Build.0 = Release|Any CPU
+    EndGlobalSection
+EndGlobal

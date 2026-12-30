@@ -1,0 +1,9 @@
+﻿{
+    "app":  "Edge",
+    "version":  "159.0.4402.78",
+    "fast":  true,
+    "unpinned":  false,
+    "cycles":  1,
+    "result":  "FAIL",
+    "sha256":  "BA4E6FE3E849DE57FFE0ACDDD0F23AB8BC7C4DDD4E36427A8C0032196955DAF9"
+}

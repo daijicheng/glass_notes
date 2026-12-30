@@ -1,0 +1,16 @@
+ms,step,result,details
+7581,partial-white,PASS,R= 255 255 255 255 255 255
+8132,uncovered-black,PASS,R= 11 11 11 11 11 11
+9249,after-drag,PASS,polls=58 focusChanges=0 nonClientActivations=0 stationaryCursorChanges=0 cursorFailures=0 borderChanges=0 borderSamples=20
+11551,moving-white,PASS,R= 255 255 255 255 255 255
+12097,moved-away,PASS,R= 11 11 11 11 11 11
+12642,returned,PASS,R= 255 255 255 255 255 255
+14115,resized,PASS,R= 255 255 255 255 255 255
+14673,raised-no-ghost,PASS,R= 11 11 11 11 11 11
+15218,lowered,PASS,R= 255 255 255 255 255 255
+15767,minimized,PASS,R= 11 11 11 11 11 11
+16313,restored,PASS,R= 255 255 255 255 255 255
+17157,tooltip-gone,PASS,R= 11 11 11 11 11 11
+18563,after-restore,PASS,polls=75 focusChanges=0 nonClientActivations=0 stationaryCursorChanges=0 cursorFailures=0 borderChanges=0 borderSamples=25
+19141,closed-no-ghost,PASS,R= 11 11 11 11 11 11
+19142,completed,PASS,size=534x474

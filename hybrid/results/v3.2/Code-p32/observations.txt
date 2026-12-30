@@ -1,0 +1,56 @@
+PASS pin=True
+PASS drag samples=76 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS handoff x=608 width=534
+PASS released top=note rgb=FF3A3A3B
+PASS released samples=33 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS pin=False
+PASS exposed top=note rgb=FF0BFF0B
+PASS behind top=note rgb=FF272829
+PASS occluded top=peer rgb=FF121314
+PASS visible top=note rgb=FF0BFF0B
+PASS pin=True
+PASS pinned top=note rgb=FF272829
+PASS moved clear top=note rgb=FF0BFF0B
+PASS returned top=note rgb=FF3A3A3C
+PASS minimized top=note rgb=FF0BFF0B
+PASS restored top=note rgb=FF3A3A3C
+PASS pin=False
+PASS unpin samples=23 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS exposed top=note rgb=FF0BFF0B
+PASS behind top=note rgb=FF272829
+PASS occluded top=peer rgb=FF121314
+PASS visible top=note rgb=FF0BFF0B
+PASS pin=True
+PASS pinned top=note rgb=FF272829
+PASS moved clear top=note rgb=FF0BFF0B
+PASS returned top=note rgb=FF3A3A3C
+PASS minimized top=note rgb=FF0BFF0B
+PASS restored top=note rgb=FF3A3A3C
+PASS pin=False
+PASS unpin samples=27 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS exposed top=note rgb=FF0BFF0B
+PASS behind top=note rgb=FF272829
+PASS occluded top=peer rgb=FF121314
+PASS visible top=note rgb=FF0BFF0B
+PASS pin=True
+PASS pinned top=note rgb=FF272829
+PASS moved clear top=note rgb=FF0BFF0B
+PASS returned top=note rgb=FF3A3A3C
+PASS minimized top=note rgb=FF0BFF0B
+PASS restored top=note rgb=FF3A3A3C
+PASS pin=False
+PASS unpin samples=23 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS exposed top=note rgb=FF0BFF0B
+PASS behind top=note rgb=FF272829
+PASS occluded top=peer rgb=FF121314
+PASS visible top=note rgb=FF0BFF0B
+PASS pin=True
+PASS pinned top=note rgb=FF272829
+PASS moved clear top=note rgb=FF0BFF0B
+PASS returned top=note rgb=FF3A3A3C
+PASS minimized top=note rgb=FF0BFF0B
+PASS restored top=note rgb=FF3A3A3C
+PASS pin=False
+PASS unpin samples=23 cursor=0 border=0 accent=unsupported focus=0 invalid=0 holes=0 red=0 blue=0
+PASS pin=True
+PASS closed top=note rgb=FF0BFF0B

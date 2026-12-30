@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../GlassNote/GlassNote.csproj" />
+    <EmbeddedResource Include="../../libs/LiquidGlassAvaloniaUI/LiquidGlassAvaloniaUI/Assets/Shaders/LiquidGlassSingle.sksl" LogicalName="Lens.sksl" />
   </ItemGroup>
 </Project>

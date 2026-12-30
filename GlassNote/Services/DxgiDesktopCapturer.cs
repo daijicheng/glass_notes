@@ -127,11 +127,11 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         public uint StagingFormat;
         public uint StagingWidth;
         public uint StagingHeight;
+        public long LastReadbackMs;
         public Win32Interop.RECT Bounds;
         public float[]? Fp16ToNormLinearLut;
         public byte[]? Fp16ToSrgbFastLut;
         public bool HasCapturedOnce;
-        public long LastReadbackMs;
         public int Width => Bounds.Width;
         public int Height => Bounds.Height;
 
@@ -345,6 +345,14 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         }
     }
 
+    // Called only on the capture thread, between acquired frames.
+    internal bool PollViewport(PixelRect rect, uint timeoutMs, out bool lost)
+    {
+        return TryAcquireAndUpdateOutsideNotes(Array.Empty<byte>(), rect.X, rect.Y, rect.Width, rect.Height,
+            timeoutMs, false, Array.Empty<PixelRect>(), null, out _, out _, out _, out lost, out _,
+            metadataOnly: true);
+    }
+
     internal void ReleaseIdleReadbacks(long idleMs)
     {
         long now = Environment.TickCount64;
@@ -410,7 +418,8 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         out bool accessLost,
         out bool outsideCopyDeferred,
         Func<bool>? shouldAbortWrite = null,
-        bool deferOutsideCopyWhenNoteDirty = false)
+        bool deferOutsideCopyWhenNoteDirty = false,
+        bool metadataOnly = false)
     {
         dirtyScreenRect = default;
         outsidePixelsWritten = false;
@@ -468,15 +477,23 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     if (isFp16) HasHdrOutput = true;
 
                     int rx0 = 0, ry0 = 0, rx1 = (int)tdesc.Width, ry1 = (int)tdesc.Height;
-                    if (!forceFullFrame && slot.HasCapturedOnce && frameInfo.RectsCoalesced == 0 && frameInfo.TotalMetadataBufferSize > 0)
+                    if (!forceFullFrame && (metadataOnly || slot.HasCapturedOnce) && (metadataOnly || frameInfo.RectsCoalesced == 0) && frameInfo.TotalMetadataBufferSize > 0)
                     {
                         if (TryGetOutputDirtyBounds(slot.Duplication, (int)tdesc.Width, (int)tdesc.Height,
-                            out int dl, out int dt, out int dr, out int db))
+                            out int dl, out int dt, out int dr, out int db,
+                            metadataOnly ? new PixelRect(virtualLeft - slot.Bounds.Left, virtualTop - slot.Bounds.Top,
+                                virtualWidth, virtualHeight) : null))
                         {
                             rx0 = dl; ry0 = dt; rx1 = dr; ry1 = db;
                         }
                     }
 
+                    // Clip in output coordinates before staging. On a full desktop
+                    // these bounds are unchanged, including negative monitor origins.
+                    rx0 = Math.Max(rx0, virtualLeft - slot.Bounds.Left);
+                    ry0 = Math.Max(ry0, virtualTop - slot.Bounds.Top);
+                    rx1 = Math.Min(rx1, virtualLeft + virtualWidth - slot.Bounds.Left);
+                    ry1 = Math.Min(ry1, virtualTop + virtualHeight - slot.Bounds.Top);
                     if (rx1 <= rx0 || ry1 <= ry0)
                         continue;
 
@@ -489,6 +506,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     if (sy0 < dT) dT = sy0;
                     if (sx1 > dR) dR = sx1;
                     if (sy1 > dB) dB = sy1;
+                    if (metadataOnly) continue;
 
                     // 144Hz WGC fast-path: when a dirty rect intersects a pinned note on HDR displays,
                     // skip copying 3M+ pixels outside the note so WGC updates the note inside <1ms!
@@ -526,76 +544,56 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     if (fullyCoveredByNote && slot.HasCapturedOnce && !forceFullFrame)
                         continue;
 
+                    // Reuse one strip per output. Keep native X coordinates and rebase
+                    // only Y, so arbitrary dirty boxes and monitor offsets remain exact.
                     slot.LastReadbackMs = Environment.TickCount64;
-                    if (!EnsureStagingTexture(slot, tdesc.Width, tdesc.Height, tdesc.Format))
+                    uint stripHeight = Math.Min(512u, tdesc.Height);
+                    if (!EnsureStagingTexture(slot, tdesc.Width, stripHeight, tdesc.Format))
                         continue;
 
-                    bool fullCopy = (rx0 == 0 && ry0 == 0 && rx1 == (int)tdesc.Width && ry1 == (int)tdesc.Height);
-                    if (fullCopy)
-                    {
-                        var copyRes = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, void>)GetVtbl(slot.Context, 47);
-                        copyRes(slot.Context, slot.StagingTexture, gpuTex);
-                    }
-                    else
-                    {
-                        var box = new D3D11_BOX
-                        {
-                            left = (uint)rx0,
-                            top = (uint)ry0,
-                            front = 0,
-                            right = (uint)rx1,
-                            bottom = (uint)ry1,
-                            back = 1
-                        };
-                        var copySub = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, D3D11_BOX*, void>)GetVtbl(slot.Context, 46);
-                        copySub(slot.Context, slot.StagingTexture, 0, (uint)rx0, (uint)ry0, 0, gpuTex, 0, &box);
-                    }
-
+                    var copy = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, D3D11_BOX*, void>)GetVtbl(slot.Context, 46);
                     var map = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, out D3D11_MAPPED_SUBRESOURCE, int>)GetVtbl(slot.Context, 14);
-                    if (map(slot.Context, slot.StagingTexture, 0, D3D11_MAP_READ, 0, out D3D11_MAPPED_SUBRESOURCE mapped) >= 0 && mapped.pData != IntPtr.Zero)
+                    var unmap = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)GetVtbl(slot.Context, 15);
+                    bool wrote = false;
+                    // Publish the entire region together, including at drag start.
+                    lock (bufferWriteLock ?? slot)
                     {
-                        try
+                        if (shouldAbortWrite?.Invoke() == true) continue;
+                        for (int y = ry0; y < ry1; y += (int)stripHeight)
                         {
-                            if (shouldAbortWrite is not null && shouldAbortWrite())
-                                continue;
-
-                            bool wrote;
-                            if (bufferWriteLock is not null)
+                            int end = Math.Min(ry1, y + (int)stripHeight);
+                            var box = new D3D11_BOX
                             {
-                                lock (bufferWriteLock)
-                                {
-                                    wrote = isFp16
-                                        ? BlitFp16HuePreservingOutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects)
-                                        : BlitBgra8OutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects);
-                                }
-                            }
-                            else
+                                left = (uint)rx0, top = (uint)y, right = (uint)rx1, bottom = (uint)end, back = 1
+                            };
+                            copy(slot.Context, slot.StagingTexture, 0, (uint)rx0, 0, 0, gpuTex, 0, &box);
+                            if (map(slot.Context, slot.StagingTexture, 0, D3D11_MAP_READ, 0, out D3D11_MAPPED_SUBRESOURCE mapped) < 0)
                             {
-                                wrote = isFp16
-                                    ? BlitFp16HuePreservingOutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects)
-                                    : BlitBgra8OutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, ry0, rx1, ry1, excludeScreenRects);
+                                slot.HasCapturedOnce = false;
+                                accessLost = true;
+                                return false;
                             }
-
-                            slot.HasCapturedOnce = true;
-
-                            if (wrote)
+                            try
                             {
-                                outsidePixelsWritten = true;
-                                int vx0 = Math.Clamp(slot.Bounds.Left - virtualLeft + rx0, 0, virtualWidth);
-                                int vy0 = Math.Clamp(slot.Bounds.Top - virtualTop + ry0, 0, virtualHeight);
-                                int vx1 = Math.Clamp(slot.Bounds.Left - virtualLeft + rx1, 0, virtualWidth);
-                                int vy1 = Math.Clamp(slot.Bounds.Top - virtualTop + ry1, 0, virtualHeight);
-                                if (vx0 < wL) wL = vx0;
-                                if (vy0 < wT) wT = vy0;
-                                if (vx1 > wR) wR = vx1;
-                                if (vy1 > wB) wB = vy1;
+                                wrote |= isFp16
+                                    ? BlitFp16HuePreservingOutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, y, rx1, end, excludeScreenRects)
+                                    : BlitBgra8OutsideExcludes(slot, mapped, targetBuffer, virtualLeft, virtualTop, virtualWidth, virtualHeight, rx0, y, rx1, end, excludeScreenRects);
                             }
+                            finally { unmap(slot.Context, slot.StagingTexture, 0); }
                         }
-                        finally
-                        {
-                            var unmap = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)GetVtbl(slot.Context, 15);
-                            unmap(slot.Context, slot.StagingTexture, 0);
-                        }
+                        slot.HasCapturedOnce = true;
+                    }
+                    if (wrote)
+                    {
+                        outsidePixelsWritten = true;
+                        int vx0 = Math.Clamp(slot.Bounds.Left - virtualLeft + rx0, 0, virtualWidth);
+                        int vy0 = Math.Clamp(slot.Bounds.Top - virtualTop + ry0, 0, virtualHeight);
+                        int vx1 = Math.Clamp(slot.Bounds.Left - virtualLeft + rx1, 0, virtualWidth);
+                        int vy1 = Math.Clamp(slot.Bounds.Top - virtualTop + ry1, 0, virtualHeight);
+                        if (vx0 < wL) wL = vx0;
+                        if (vy0 < wT) wT = vy0;
+                        if (vx1 > wR) wR = vx1;
+                        if (vy1 > wB) wB = vy1;
                     }
                 }
                 finally
@@ -685,7 +683,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
 
             for (int row = y0; row < y1; row++)
             {
-                ushort* sRow = (ushort*)(srcBase + (long)row * srcStride);
+                ushort* sRow = (ushort*)(srcBase + (long)(row - ry0) * srcStride);
                 uint* dRow = (uint*)(dstBase + (long)(baseDstY + row) * dstStride + baseDstX * 4);
 
                 // Fast check if this row hits any excluded note window
@@ -821,7 +819,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
             byte* srcBase = (byte*)mapped.pData;
             for (int row = y0; row < y1; row++)
             {
-                byte* sRow = srcBase + (long)row * srcStride;
+                byte* sRow = srcBase + (long)(row - ry0) * srcStride;
                 byte* dRow = dstBase + (long)(baseDstY + row) * dstStride + baseDstX * 4;
 
                 bool rowHasExclude = false;
@@ -861,7 +859,7 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
         return anyWritten;
     }
 
-    private bool TryGetOutputDirtyBounds(IntPtr dup, int w, int h, out int l, out int t, out int r, out int b)
+    private bool TryGetOutputDirtyBounds(IntPtr dup, int w, int h, out int l, out int t, out int r, out int b, PixelRect? filter = null)
     {
         l = int.MaxValue; t = int.MaxValue; r = int.MinValue; b = int.MinValue;
         bool hasAny = false;
@@ -879,12 +877,15 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                     hr = getDirty(dup, bufBytes, ptr2, out reqBytes);
             }
 
-            if (hr >= 0 && reqBytes > 0)
+            if (hr < 0) return false;
+            if (reqBytes > 0)
             {
                 int count = (int)(reqBytes / sizeof(Win32Interop.RECT));
                 for (int i = 0; i < count; i++)
                 {
                     var rc = _dirtyRectScratch[i];
+                    if (filter is { } target && !target.Intersects(new PixelRect(rc.Left, rc.Top, rc.Width, rc.Height)))
+                        continue;
                     if (rc.Left < l) l = rc.Left;
                     if (rc.Top < t) t = rc.Top;
                     if (rc.Right > r) r = rc.Right;
@@ -906,13 +907,18 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
                 fixed (DXGI_OUTDUPL_MOVE_RECT* mptr2 = _moveRectScratch)
                     hrM = getMove(dup, moveBytes, mptr2, out reqMove);
             }
-            if (hrM >= 0 && reqMove > 0)
+            if (hrM < 0) return false;
+            if (reqMove > 0)
             {
                 int count = (int)(reqMove / sizeof(DXGI_OUTDUPL_MOVE_RECT));
                 for (int i = 0; i < count; i++)
                 {
                     var mv = _moveRectScratch[i];
                     var rc = mv.DestinationRect;
+                    if (filter is { } target &&
+                        !target.Intersects(new PixelRect(rc.Left, rc.Top, rc.Width, rc.Height)) &&
+                        !target.Intersects(new PixelRect(mv.SourcePoint.X, mv.SourcePoint.Y, rc.Width, rc.Height)))
+                        continue;
                     if (rc.Left < l) l = rc.Left;
                     if (rc.Top < t) t = rc.Top;
                     if (rc.Right > r) r = rc.Right;
@@ -931,7 +937,8 @@ internal sealed unsafe class DxgiDesktopCapturer : IDisposable
             }
         }
 
-        if (!hasAny) return false;
+        // Distinguish valid metadata with no matching rectangles from a failed query.
+        if (!hasAny) return filter.HasValue;
         l = Math.Clamp(l, 0, w);
         t = Math.Clamp(t, 0, h);
         r = Math.Clamp(r, l, w);

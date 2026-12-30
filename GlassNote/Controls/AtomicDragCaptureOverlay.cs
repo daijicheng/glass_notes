@@ -34,6 +34,14 @@ public sealed class AtomicDragCaptureOverlay : Control
 
     internal IntPtr NoteHandle { get; set; }
     private readonly object _stateLock = new();
+    private Action<SKImage>? _snapshot;
+
+    internal void RequestStillFrame(Action<SKImage> onFrame)
+    {
+        Interlocked.Exchange(ref _snapshot, onFrame);
+        InvalidateVisual();
+    }
+
     private CaptureMode _mode = CaptureMode.Off;
     private AtomicDragProxy? _proxy;
     private LiveGlassBackdropControl? _activeBackdrop;
@@ -137,13 +145,13 @@ public sealed class AtomicDragCaptureOverlay : Control
         else
         {
             if (NoteHandle != IntPtr.Zero)
-                context.Custom(new PublishDrawOp(bounds, NoteHandle));
+                context.Custom(new PublishDrawOp(bounds, NoteHandle, this));
             if (mode == CaptureMode.HandoffOnce)
                 context.Custom(new HandoffNotifyDrawOp(bounds, onHandoff));
         }
     }
 
-    private sealed class PublishDrawOp(Rect bounds, IntPtr handle) : ICustomDrawOperation
+    private sealed class PublishDrawOp(Rect bounds, IntPtr handle, AtomicDragCaptureOverlay owner) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public void Dispose() { }
@@ -152,12 +160,16 @@ public sealed class AtomicDragCaptureOverlay : Control
         public void Render(ImmediateDrawingContext context)
         {
             bool publish = NoteLayers.Shared.NeedsFrame(handle);
-            if (!publish) return;
+            if (!publish && Volatile.Read(ref owner._snapshot) == null) return;
             var feature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (feature is null) return;
             using var lease = feature.Lease();
             if (lease.SkSurface is not { } surface) return;
-            NoteLayers.Shared.Publish(handle, surface);
+            if (publish) NoteLayers.Shared.Publish(handle, surface);
+            if (Volatile.Read(ref owner._snapshot) == null) return;
+            using var image = surface.Snapshot();
+            if (image != null && lease.SkCanvas.DeviceClipBounds.Contains(SKRectI.Create(image.Width, image.Height)))
+                Interlocked.Exchange(ref owner._snapshot, null)?.Invoke(image);
         }
     }
 
