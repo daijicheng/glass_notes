@@ -88,7 +88,7 @@ struct Chrome {
         case Pin:return pinned?L"取消置顶":L"置顶便签";
         case Palette:return palette?L"收起材质选项":L"切换玻璃材质";
         case Fold:return collapsed?L"展开便签":L"折叠便签";
-        case Hide:return L"隐藏便签";
+        case Hide:return L"保存并关闭";
         case Back:return L"返回便签";
         case Startup:return startup?L"关闭开机自启":L"开启开机自启";
         case Data:return L"打开数据目录";
@@ -172,7 +172,7 @@ struct Chrome {
         icon(Back,30,28,L"\ue72b");icon(New,width-30,28,L"\ue710");
         box(51,24,8,8,4,0x38bdf8,1);
         label(L"GlassNote",65,13,109,30,15,fg,false,true);
-        label(L"v1.1.0",160,14,70,28,10,secondary);
+        label(L"v3.5.1",160,14,70,28,10,secondary);
         box(16,52,width-70,34,12,fg,.10f);
         label(L"\ue721",21,52,26,34,13,secondary,true,false,true);
         if(selectQuery&&!query.empty())box(48,58,width-110,22,4,0x168aff,.4f);
